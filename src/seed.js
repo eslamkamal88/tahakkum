@@ -17,8 +17,9 @@ export async function seed(store, { quiet } = {}) {
         if (!quiet) console.log(`[seed] owner created: ${email} / ${password}`);
     }
     const owner = store.one('users', (u) => u.email === email);
+    // Note: 'bunjab' was removed at the owner's request (Dec 7 2026); do not re-add
+    // it here or every server boot would recreate the demo brand and its orders.
     const demoBrands = [
-        { key: 'bunjab', name_ar: 'مطعم بنجاب', name_en: 'Bunjab Restaurant', factor: 0.8 },
         { key: 'burger', name_ar: 'برجر فاكتوري', name_en: 'Burger Factory', factor: 1 },
         { key: 'zaman', name_ar: 'شاورما زمان', name_en: 'Shawarma Zaman', factor: 0.55 },
     ];
