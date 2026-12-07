@@ -74,7 +74,7 @@ export function startScheduler(store, log = console.log) {
                 if (store.one('reports', (r) => r.brand_id === brand.id && r.week_start === range.start && r.week_end === range.end)) continue;
                 const hasOrders = store.find('orders', (o) => {
                     if (o.brand_id !== brand.id) return false;
-                    const d = String(o.placed_at).slice(0, 10);
+                    const d = new Date(new Date(o.placed_at).getTime() + 3 * 3600000).toISOString().slice(0, 10);
                     return d >= range.start && d <= range.end;
                 }).length > 0;
                 if (!hasOrders) continue;
