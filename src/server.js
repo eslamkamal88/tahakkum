@@ -1,5 +1,6 @@
 // Tahakkum API + static host. Node stdlib only (no npm install needed for the skeleton).
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from './store.js';
@@ -7,6 +8,8 @@ import { encryptSecret, decryptSecret, hashPassword, verifyPassword, randomToken
 import { seed, seedCatalog } from './seed.js';
 import { startScheduler } from './scheduler.js';
 import { PLATFORMS, getConnector } from './connectors/index.js';
+import { mapApiOrder } from './connectors/jahez-api.js';
+import { mapOrder as mapJahezPortalOrder } from './connectors/jahez-portal.js';
 import { generateWeeklyReport, previousWeekRange } from './report.js';
 
 const DATA_DIR = process.env.DATA_DIR || new URL('../data', import.meta.url).pathname;
@@ -217,6 +220,120 @@ const server = http.createServer(async (req, res) => {
             return send(res, 200, { ok: true }, { 'set-cookie': 'th_session=; HttpOnly; Path=/; Max-Age=0' });
         }
         if (url.pathname === '/health') return send(res, 200, { ok: true, at: new Date().toISOString() });
+
+        // Jahez integration webhook (official push path, prepped 2026-12-07,
+        // UNTESTED until Jahez registers it): their integration team POSTs
+        // order-create / order-update events to a URL + inbound key you give
+        // them by email (integration@jahez.net, subject "Integration Request").
+        // Auth is a shared key in env JZ_WEBHOOK_KEY, sent as the x-api-key
+        // header (x-app-key accepted too). No session cookie involved, so this
+        // route sits before the auth gate on purpose.
+        if (url.pathname === '/api/webhooks/jahez' && req.method === 'POST') {
+            const expected = process.env.JZ_WEBHOOK_KEY || '';
+            if (!expected) return send(res, 503, { error: 'webhook_not_configured' });
+            const got = String(req.headers['x-api-key'] || req.headers['x-app-key'] || '');
+            const a = Buffer.from(got), b = Buffer.from(expected);
+            if (!got || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+                return send(res, 401, { error: 'invalid_api_key' });
+            }
+            let payload;
+            try { payload = await readBody(req); } catch { return send(res, 400, { error: 'bad_json' }); }
+            const rawOrder = payload && (payload.order || payload.data || payload);
+            const mapped = mapApiOrder(rawOrder);
+            if (!mapped) return send(res, 400, { error: 'unrecognized_order_payload' });
+            // Brand resolution: Jahez tags every order with its branch id. If
+            // exactly one brand has a Jahez account, use it; otherwise match
+            // the account whose webhook_branch_id equals the payload branch id.
+            const jzAccounts = store.find('platform_accounts', (x) => x.platform === 'jahez');
+            const branchId = String(rawOrder.branch_id ?? rawOrder.branchId ?? rawOrder.branch ?? '');
+            let acc = null;
+            if (branchId) acc = jzAccounts.find((x) => String(x.webhook_branch_id || '') === branchId) || null;
+            if (!acc) {
+                const brandIds = [...new Set(jzAccounts.map((x) => x.brand_id))];
+                if (brandIds.length === 1) acc = jzAccounts.find((x) => x.brand_id === brandIds[0]);
+            }
+            if (!acc) return send(res, 409, { error: 'ambiguous_brand', hint: 'set webhook_branch_id on the Jahez platform account' });
+            // Real data wins: once Jahez pushes a real order, drop the demo
+            // orders for this brand+platform so the dashboard stops mixing.
+            store.remove('orders', (o) => o.brand_id === acc.brand_id && o.platform === 'jahez' && o.demo);
+            const existing = store.one('orders', (o) => o.brand_id === acc.brand_id && o.platform === 'jahez' && o.platform_order_id === mapped.platform_order_id);
+            if (existing) {
+                store.update('orders', existing.id, { status: mapped.status, gross: mapped.gross || existing.gross, net: mapped.net || existing.net, demo: false });
+            } else {
+                store.insert('orders', {
+                    brand_id: acc.brand_id, platform: 'jahez',
+                    platform_order_id: mapped.platform_order_id,
+                    status: mapped.status || 'new', gross: mapped.gross || 0,
+                    commission_rate: 0, net: mapped.net ?? (mapped.gross || 0),
+                    placed_at: mapped.placed_at || new Date().toISOString(), demo: false,
+                });
+            }
+            store.insert('sync_jobs', {
+                brand_id: acc.brand_id, platform: 'jahez', type: existing ? 'webhook_update' : 'webhook_create',
+                orders: 1, at: new Date().toISOString(),
+                raw: JSON.stringify(payload).slice(0, 2000),
+            });
+            await store.flush();
+            return send(res, 200, { ok: true, order: mapped.platform_order_id, action: existing ? 'updated' : 'created' });
+        }
+        // Owner-only Jahez import (added 2026-12-07). Jahez's portal is
+        // Cloudflare-blocked from Render, so the pull runs in the USER's own
+        // browser (bookmarklet on his logged-in Jahez portal tab) and posts
+        // the raw orders-history rows here. Auth: bearer token from env
+        // JZ_IMPORT_TOKEN (import scope only; rotate = change the env var).
+        // CORS is opened for the Jahez portal origin only, on this route only.
+        if (url.pathname === '/api/import/jahez' && req.method === 'OPTIONS') {
+            return send(res, 204, '', {
+                'access-control-allow-origin': 'https://restaurant-portal.jahez.net',
+                'access-control-allow-methods': 'POST, OPTIONS',
+                'access-control-allow-headers': 'content-type, authorization',
+                'access-control-max-age': '86400',
+            });
+        }
+        if (url.pathname === '/api/import/jahez' && req.method === 'POST') {
+            const cors = { 'access-control-allow-origin': 'https://restaurant-portal.jahez.net' };
+            const expected = process.env.JZ_IMPORT_TOKEN || '';
+            if (!expected) return send(res, 503, { error: 'import_not_configured' }, cors);
+            const got = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            const ab = Buffer.from(got), bb = Buffer.from(expected);
+            if (!got || ab.length !== bb.length || !crypto.timingSafeEqual(ab, bb)) {
+                return send(res, 401, { error: 'invalid_token' }, cors);
+            }
+            let body;
+            try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad_json' }, cors); }
+            const rows = Array.isArray(body) ? body
+                : Array.isArray(body && body.orders) ? body.orders
+                : Array.isArray(body && body.result) ? body.result : [];
+            if (!rows.length) return send(res, 400, { error: 'no_orders' }, cors);
+            const jzAccounts = store.find('platform_accounts', (x) => x.platform === 'jahez');
+            const brandIds = [...new Set(jzAccounts.map((x) => x.brand_id))];
+            if (brandIds.length !== 1) return send(res, 409, { error: 'ambiguous_brand', hint: 'exactly one brand must have a Jahez account' }, cors);
+            const acc = jzAccounts.find((x) => x.brand_id === brandIds[0]);
+            let created = 0, updated = 0, skipped = 0;
+            store.remove('orders', (o) => o.brand_id === acc.brand_id && o.platform === 'jahez' && o.demo);
+            for (const raw of rows) {
+                const o = mapJahezPortalOrder(raw);
+                if (!o || !o.platform_order_id) { skipped++; continue; }
+                const existing = store.one('orders', (x) => x.brand_id === acc.brand_id && x.platform === 'jahez' && x.platform_order_id === o.platform_order_id);
+                if (existing) {
+                    store.update('orders', existing.id, { status: o.status, gross: o.gross, net: o.net, placed_at: o.placed_at, demo: false });
+                    updated++;
+                } else {
+                    store.insert('orders', {
+                        brand_id: acc.brand_id, platform: 'jahez',
+                        platform_order_id: o.platform_order_id,
+                        status: o.status || 'completed', gross: o.gross || 0,
+                        commission_rate: o.commission_rate ?? 0, net: o.net ?? (o.gross || 0),
+                        placed_at: o.placed_at || new Date().toISOString(), demo: false,
+                    });
+                    created++;
+                }
+            }
+            store.insert('sync_jobs', { brand_id: acc.brand_id, platform: 'jahez', type: 'browser_import', orders: created + updated, at: new Date().toISOString() });
+            store.update('platform_accounts', acc.id, { status: 'active', last_error: null, last_sync_at: new Date().toISOString(), last_rows: created + updated });
+            await store.flush();
+            return send(res, 200, { ok: true, created, updated, skipped }, cors);
+        }
         if (!url.pathname.startsWith('/api/')) {
             const file = path.join(PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
             if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
