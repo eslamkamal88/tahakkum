@@ -345,6 +345,28 @@ const server = http.createServer(async (req, res) => {
             return send(res, 200, { account: safe, verify: result });
         }
 
+        const probeMatch = url.pathname.match(/^\/api\/admin\/toyou-probe\/([^/]+)$/);
+        if (probeMatch && user.role === 'owner') {
+            const acc = store.one('platform_accounts', (a) => a.id === probeMatch[1] && a.platform === 'toyou');
+            if (!acc) return send(res, 404, { error: 'not_found' });
+            const H = 'https://app.toyou.delivery';
+            const lr = await fetch(H + '/catalog/v1/merchantuser/authtoken', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ email: acc.username, password: decryptSecret(acc.vault_ref) }) });
+            const ld = await lr.json().catch(() => ({}));
+            const tok = String(ld.authToken || (ld.authTokens && ld.authTokens.authToken) || '').replace(/^Bearer\s+/i, '');
+            if (!tok) return send(res, 200, { login_status: lr.status, login_keys: Object.keys(ld) });
+            const out = { login_status: lr.status, tries: [] };
+            const q = url.searchParams.get('q') || '';
+            for (const u of ['/delivery/v1/merchant/orders', '/publicorders/v1/orders']) {
+                const r = await fetch(H + u + q, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + tok } });
+                const t = await r.text();
+                let d = null; try { d = JSON.parse(t); } catch {}
+                const list = Array.isArray(d) ? d : (d && (d.orders || d.content || d.items || d.data || d.records)) || [];
+                const dates = list.map((o) => o.createdAt || o.createdDate || o.placedAt || o.date || (typeof o.requiredDeliveryDate === 'number' ? new Date(o.requiredDeliveryDate * 1000).toISOString() : null)).filter(Boolean).sort();
+                out.tries.push({ u, status: r.status, top_keys: d && !Array.isArray(d) ? Object.keys(d) : 'array', meta: d && !Array.isArray(d) ? Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v !== 'object')) : null, count: list.length, first_item_keys: list[0] ? Object.keys(list[0]) : [], oldest: dates[0], newest: dates[dates.length - 1], snippet: r.ok ? undefined : t.slice(0, 200) });
+            }
+            return send(res, 200, out);
+        }
+
         if (url.pathname === '/api/admin/sync-jobs' && user.role === 'owner') {
             return send(res, 200, { jobs: store.data.sync_jobs.slice(-50).reverse() });
         }
