@@ -10,7 +10,17 @@
 // Rules kept: credentials come only from vault decryptSecret, are never logged,
 // and any 2FA/captcha signal stops the flow and marks the account clearly.
 
+import crypto from 'node:crypto';
 const HOST = 'https://app.toyou.delivery';
+// Anonymous customer key: hash only, never the name or phone itself.
+function customerHash(o) {
+    const c = o.customer || o.client || o.user || {};
+    const raw = o.customerId ?? o.customer_id ?? o.clientId ?? o.userId ?? c.id ?? c.customerId
+        ?? o.customerPhone ?? o.customerPhoneNumber ?? o.phone ?? c.phone ?? c.phoneNumber ?? c.mobile
+        ?? o.customerName ?? c.name ?? null;
+    if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+    return crypto.createHash('sha256').update('tahakkum-cust|' + String(raw).trim().toLowerCase()).digest('hex').slice(0, 20);
+}
 
 async function postJson(url, body, headers = {}) {
     const res = await fetch(url, {
@@ -117,6 +127,7 @@ export function toyouPortal() {
                     platform_order_id: String(o.id || o.orderId || o.order_id || o.orderNumber || o.code || ''),
                     status: String(o.merchantOrderStatus || o.status || 'unknown').toLowerCase(),
                     gross,
+                    customer_hash: customerHash(o),
                     commission_rate: 0.18,
                     net: gross * 0.82,
                     placed_at: placed || new Date().toISOString(),
