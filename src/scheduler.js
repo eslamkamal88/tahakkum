@@ -37,7 +37,11 @@ export function startScheduler(store, log = console.log) {
                 store.remove('orders', (o) => o.brand_id === acc.brand_id && o.platform === acc.platform && o.demo);
             }
             for (const o of result.orders) {
-                if (store.find('orders', (x) => x.brand_id === acc.brand_id && x.platform === acc.platform && x.platform_order_id === o.platform_order_id).length) continue;
+                const ex = store.find('orders', (x) => x.brand_id === acc.brand_id && x.platform === acc.platform && x.platform_order_id === o.platform_order_id);
+                if (ex.length) {
+                    if (o.customer_hash && !ex[0].customer_hash) store.update('orders', ex[0].id, { customer_hash: o.customer_hash });
+                    continue;
+                }
                 store.insert('orders', { ...o, brand_id: acc.brand_id, platform: acc.platform });
             }
             store.update('platform_accounts', acc.id, { status: 'active', consecutive_failures: 0, last_success_at: new Date().toISOString() });
