@@ -362,7 +362,9 @@ const server = http.createServer(async (req, res) => {
                 let d = null; try { d = JSON.parse(t); } catch {}
                 const list = Array.isArray(d) ? d : (d && (d.orders || d.content || d.items || d.data || d.records)) || [];
                 const dates = list.map((o) => o.createdAt || o.createdDate || o.placedAt || o.date || (typeof o.requiredDeliveryDate === 'number' ? new Date(o.requiredDeliveryDate * 1000).toISOString() : null)).filter(Boolean).sort();
-                out.tries.push({ u, status: r.status, top_keys: d && !Array.isArray(d) ? Object.keys(d) : 'array', meta: d && !Array.isArray(d) ? Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v !== 'object')) : null, count: list.length, first_item_keys: list[0] ? Object.keys(list[0]) : [], oldest: dates[0], newest: dates[dates.length - 1], snippet: r.ok ? undefined : t.slice(0, 200) });
+                out.tries.push({ u, status: r.status, top_keys: d && !Array.isArray(d) ? Object.keys(d) : 'array', meta: d && !Array.isArray(d) ? Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v !== 'object')) : null, count: list.length, first_item_keys: list[0] ? Object.keys(list[0]) : [], oldest: dates[0], newest: dates[dates.length - 1], snippet: r.ok ? undefined : t.slice(0, 200),
+                    sample: list[0] ? { orderCost: list[0].orderCost, creationDate: list[0].creationDate, finishedDate: list[0].finishedDate, requiredDeliveryDate: list[0].requiredDeliveryDate, deliveryFee: list[0].deliveryFee, paymentType: list[0].paymentType, currency: list[0].currency, serviceType: list[0].serviceType, line0: list[0].orderLines && list[0].orderLines[0] ? Object.fromEntries(Object.entries(list[0].orderLines[0]).filter(([, v]) => typeof v !== 'object')) : null } : null,
+                    statuses: list.reduce((m, o) => { const k = o.merchantOrderStatus + '/' + o.deliveryStatus; m[k] = (m[k] || 0) + 1; return m; }, {}) });
             }
             return send(res, 200, out);
         }
