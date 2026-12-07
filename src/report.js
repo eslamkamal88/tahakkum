@@ -58,12 +58,16 @@ function fmt(n) {
     return Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 
+// Saudi calendar day (UTC+3) of an ISO timestamp.
 function day(iso) {
-    return String(iso || '').slice(0, 10);
+    const t = new Date(iso);
+    if (isNaN(t)) return String(iso || '').slice(0, 10);
+    return new Date(t.getTime() + 3 * 3600000).toISOString().slice(0, 10);
 }
 
 // Previous full ISO week (Monday..Sunday) relative to `now`, as UTC dates.
 export function previousWeekRange(now = new Date()) {
+    now = new Date(now.getTime() + 3 * 3600000); // Riyadh calendar
     const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     const dow = (d.getUTCDay() + 6) % 7; // Monday = 0
     const thisMonday = new Date(d);
