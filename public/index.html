@@ -81,6 +81,12 @@ h2 { font-size: 17px; color: var(--ink); margin: 20px 0 10px; }
       <div><b id="stGross">-</b>مبيعات اليوم (ر.س)</div>
       <div><b id="stNet">-</b>صافي اليوم (ر.س)</div>
     </div>
+    <h2>التقارير والتحليلات: كل التطبيقات</h2>
+    <div class="card" id="anCard">
+      <div class="chiprow" id="anTabs"></div>
+      <div class="chiprow" id="anDays"></div>
+      <div id="anBody"><div class="mut">...جاري التحميل</div></div>
+    </div>
     <h2>التطبيقات</h2>
     <div id="appSections"></div>
     <h2>الملخص المجمع: الفاتورة (اليوم)</h2>
@@ -186,11 +192,85 @@ async function selectBrand(id) {
     $('stNet').textContent = d.today_net.toLocaleString('en-US');
     const accounts = (await api(`/api/brands/${id}/platform-accounts`)).accounts;
     renderAppSections(d, accounts);
+    loadAnalytics();
     renderInvoice(d);
     renderChart(d);
     renderReports(id);
     renderSharedMenu(d.menu || []);
     renderOffers(d.offers || []);
+}
+
+
+const SRC_AR = { real:'حقيقي', real_no_orders:'حقيقي (لا طلبات في الفترة)', demo:'تجريبي', not_connected:'غير مربوط', connected_not_working:'مربوط ولا يسحب بيانات' };
+const SRC_CLS = { real:'active', real_no_orders:'active', demo:'pending', not_connected:'broken', connected_not_working:'broken' };
+const AN_TABS = [['dashboard','لوحة المعلومات'],['sales','المبيعات'],['operations','العمليات'],['orders','الطلبات'],['customers','العملاء'],['rewards','المكافآت']];
+const WD_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+let anTab = 'dashboard', anDays = 7, anFilter = { platform: '', status: '' }, anData = null;
+const fmt = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+function srcBadge(p) { return `<span class="status ${SRC_CLS[p.source]}">${SRC_AR[p.source]}</span>`; }
+function barSvg(vals, labels, color) {
+    const W = 640, H = 120, n = vals.length, max = Math.max(1, ...vals), step = W / n, bw = Math.max(3, step - 4);
+    let o = '';
+    vals.forEach((v, i) => {
+        const h = Math.max(v > 0 ? 2 : 0, Math.round((v / max) * (H - 28)));
+        const x = W - (i + 1) * step + 2;
+        o += `<rect x="${x}" y="${H - 16 - h}" width="${bw}" height="${h}" rx="2" fill="${color || '#0f766e'}"/>`;
+        if (n <= 14 || i % Math.ceil(n / 12) === 0) o += `<text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle" font-size="8" fill="#06302b">${labels[i]}</text>`;
+    });
+    return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${o}</svg>`;
+}
+function perAppTable(d, cols) {
+    const rows = Object.entries(PLATFORM_AR).map(([p, ar]) => {
+        const v = d.by_platform[p];
+        return `<tr><td>${ar}</td><td>${srcBadge(v)}</td>${cols.map((c) => `<td>${c(v)}</td>`).join('')}</tr>`;
+    }).join('');
+    return rows;
+}
+function renderAnalytics() {
+    const d = anData, el = $('anBody');
+    if (!d) return;
+    const t = d.totals;
+    const note = '<div class="mut" style="margin-bottom:8px">كل الأرقام بتوقيت السعودية. البيانات الحقيقية حاليا من تويو فقط، وباقي التطبيقات إما تجريبي أو غير مربوط.</div>';
+    let h = '';
+    if (anTab === 'dashboard') {
+        h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>الطلبات</div><div><b>${fmt(t.gross)}</b>المبيعات (ر.س)</div><div><b>${t.cancelled}</b>الملغي</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
+            `<div class="mut">الفترة: ${d.from} إلى ${d.to}</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}` +
+            `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>الطلبات</th><th>المبيعات</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => fmt(v.gross)])}</tbody></table>`;
+    } else if (anTab === 'sales') {
+        h = `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>المبيعات قبل النسبة</th><th>النسبة %</th><th>بعد النسبة</th><th>متوسط الطلب</th></tr></thead><tbody>${perAppTable(d, [(v) => fmt(v.gross), (v) => v.commission_pct === null ? '<span class="mut">-</span>' : v.commission_pct, (v) => v.net === null ? '<span class="mut">-</span>' : fmt(v.net), (v) => fmt(v.avg_order)])}</tbody><tfoot><tr><td><b>الإجمالي</b></td><td></td><td><b>${fmt(t.gross)}</b></td><td></td><td class="mut">${t.net_known_apps ? 'حسب التطبيقات اللي ليها نسبة' : '-'}</td><td><b>${fmt(t.avg_order)}</b></td></tr></tfoot></table>` +
+            `<div class="subh">المبيعات اليومية (كل التطبيقات)</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}`;
+    } else if (anTab === 'operations') {
+        const st = Object.entries(d.by_status).map(([k, v]) => `${k}: ${v}`).join(' · ');
+        h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>مكتمل</div><div><b>${t.cancelled}</b>ملغي</div><div><b>${t.cancel_rate}%</b>نسبة الإلغاء</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
+            `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>مكتمل</th><th>ملغي</th><th>نسبة الإلغاء %</th><th>قيمة الملغي</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => v.cancelled, (v) => v.cancel_rate, (v) => fmt(v.cancelled_gross)])}</tbody></table>` +
+            `<div class="subh">الطلبات حسب الساعة</div>${barSvg(d.hours.slice().reverse(), d.hours.map((_, i) => i).reverse())}` +
+            `<div class="subh">الطلبات حسب اليوم</div>${barSvg(d.weekdays.slice().reverse(), WD_AR.slice().reverse())}` +
+            `<div class="mut">الحالات: ${st || '-'}</div><div class="mut">وقت التحضير والتوصيل غير متاح: التطبيقات لا ترجعه في السحب الحالي.</div>`;
+    } else if (anTab === 'orders') {
+        const opts = Object.entries(PLATFORM_AR).map(([p, ar]) => `<option value="${p}" ${anFilter.platform === p ? 'selected' : ''}>${ar}</option>`).join('');
+        h = `<div style="display:flex;gap:8px;margin-bottom:10px"><select id="anPf" style="padding:8px;border-radius:10px"><option value="">كل التطبيقات</option>${opts}</select>` +
+            `<select id="anSt" style="padding:8px;border-radius:10px"><option value="">كل الحالات</option><option value="completed" ${anFilter.status === 'completed' ? 'selected' : ''}>مكتمل</option><option value="cancelled" ${anFilter.status === 'cancelled' ? 'selected' : ''}>ملغي</option></select></div>` +
+            `<div class="mut">${d.orders_total} طلب في الفترة (آخر ${d.orders.length})</div><table><thead><tr><th>رقم</th><th>التطبيق</th><th>الحالة</th><th>القيمة</th><th>الوقت</th></tr></thead><tbody>` +
+            d.orders.map((o) => `<tr><td>${o.id}</td><td>${PLATFORM_AR[o.platform] || o.platform}${o.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</td><td>${o.status}</td><td>${fmt(o.gross)}</td><td>${new Date(o.at).toLocaleString('ar-EG', { timeZone: 'Asia/Riyadh' })}</td></tr>`).join('') + '</tbody></table>';
+    } else if (anTab === 'customers') {
+        h = '<div class="demonote">غير متاح حاليا: بيانات العملاء لم تُفعّل بعد.</div>';
+    } else {
+        h = '<div class="demonote">غير متاح: المكافآت ميزة داخل بوابة تويو ولا يوجد مصدر بيانات لها حاليا.</div>';
+    }
+    el.innerHTML = (['customers', 'rewards'].includes(anTab) ? '' : note) + h;
+    const pf = $('anPf'), st = $('anSt');
+    if (pf) pf.onchange = () => { anFilter.platform = pf.value; loadAnalytics(); };
+    if (st) st.onchange = () => { anFilter.status = st.value; loadAnalytics(); };
+}
+async function loadAnalytics() {
+    if (!currentBrand) return;
+    $('anTabs').innerHTML = AN_TABS.map(([k, ar]) => `<button class="chip ${k === anTab ? 'on' : ''}" data-t="${k}">${ar}</button>`).join('');
+    $('anDays').innerHTML = [7, 30, 90].map((n) => `<button class="chip ${n === anDays ? 'on' : ''}" data-d="${n}">${n} يوم</button>`).join('');
+    $('anTabs').querySelectorAll('button').forEach((b) => { b.onclick = () => { anTab = b.dataset.t; loadAnalytics(); }; });
+    $('anDays').querySelectorAll('button').forEach((b) => { b.onclick = () => { anDays = Number(b.dataset.d); loadAnalytics(); }; });
+    const q = `days=${anDays}&platform=${anFilter.platform}&status=${anFilter.status}`;
+    anData = await api(`/api/brands/${currentBrand}/analytics?${q}`);
+    renderAnalytics();
 }
 
 function miniChart(series) {
