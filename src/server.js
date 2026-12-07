@@ -46,20 +46,26 @@ async function readBody(req) {
     return raw ? JSON.parse(raw) : {};
 }
 
+// Saudi time (UTC+3, no DST): all "today" / daily buckets use the Riyadh calendar day.
+const RIYADH_MS = 3 * 3600000;
+const dayKey = (t) => new Date(new Date(t).getTime() + RIYADH_MS).toISOString().slice(0, 10);
+
 function brandDashboard(brandId) {
     const orders = store.find('orders', (o) => o.brand_id === brandId);
-    const today = orders.filter((o) => Date.now() - new Date(o.placed_at) < 86400000);
+    const nowMs = Date.now();
+    const todayKey = dayKey(nowMs);
+    const weekKeys = [];
+    for (let i = 6; i >= 0; i--) weekKeys.push(dayKey(nowMs - i * 86400000));
+    const today = orders.filter((o) => dayKey(o.placed_at) === todayKey);
     const byPlatform = {};
     for (const p of PLATFORMS) {
         const po = today.filter((o) => o.platform === p && o.status !== 'cancelled');
-        const week = orders.filter((o) => o.platform === p && o.status !== 'cancelled' && Date.now() - new Date(o.placed_at) < 7 * 86400000);
+        const week = orders.filter((o) => o.platform === p && o.status !== 'cancelled' && weekKeys.includes(dayKey(o.placed_at)));
         // Daily series for the last 7 days (oldest first) for the per-app chart.
         const series = [];
-        for (let i = 6; i >= 0; i--) {
-            const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0); dayStart.setDate(dayStart.getDate() - i);
-            const dayEnd = new Date(dayStart.getTime() + 86400000);
-            const thatDay = week.filter((o) => { const t = new Date(o.placed_at); return t >= dayStart && t < dayEnd; });
-            series.push({ day: dayStart.toISOString().slice(5, 10), orders: thatDay.length, gross: Math.round(thatDay.reduce((s, o) => s + o.gross, 0) * 100) / 100 });
+        for (const key of weekKeys) {
+            const thatDay = week.filter((o) => dayKey(o.placed_at) === key);
+            series.push({ day: key.slice(5), orders: thatDay.length, gross: Math.round(thatDay.reduce((s, o) => s + o.gross, 0) * 100) / 100 });
         }
         const cancelled = orders.filter((o) => o.platform === p && o.status === 'cancelled' && Date.now() - new Date(o.placed_at) < 180 * 86400000);
         cancelled.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
@@ -74,7 +80,7 @@ function brandDashboard(brandId) {
                 count: cancelled.length,
                 gross: Math.round(cancelled.reduce((s, o) => s + o.gross, 0) * 100) / 100,
                 demo: cancelled.length > 0 && cancelled.every((o) => o.demo === true),
-                recent: cancelled.slice(0, 5).map((o) => ({ id: o.platform_order_id, gross: o.gross, date: String(o.placed_at).slice(0, 10) })),
+                recent: cancelled.slice(0, 5).map((o) => ({ id: o.platform_order_id, gross: o.gross, date: dayKey(o.placed_at) })),
             },
         };
     }
@@ -343,30 +349,6 @@ const server = http.createServer(async (req, res) => {
             await store.flush();
             const { vault_ref, ...safe } = store.one('platform_accounts', (a) => a.id === acc.id);
             return send(res, 200, { account: safe, verify: result });
-        }
-
-        const probeMatch = url.pathname.match(/^\/api\/admin\/toyou-probe\/([^/]+)$/);
-        if (probeMatch && user.role === 'owner') {
-            const acc = store.one('platform_accounts', (a) => a.id === probeMatch[1] && a.platform === 'toyou');
-            if (!acc) return send(res, 404, { error: 'not_found' });
-            const H = 'https://app.toyou.delivery';
-            const lr = await fetch(H + '/catalog/v1/merchantuser/authtoken', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ email: acc.username, password: decryptSecret(acc.vault_ref) }) });
-            const ld = await lr.json().catch(() => ({}));
-            const tok = String(ld.authToken || (ld.authTokens && ld.authTokens.authToken) || '').replace(/^Bearer\s+/i, '');
-            if (!tok) return send(res, 200, { login_status: lr.status, login_keys: Object.keys(ld) });
-            const out = { login_status: lr.status, tries: [] };
-            const q = url.searchParams.get('q') || '';
-            for (const u of ['/delivery/v1/merchant/orders', '/publicorders/v1/orders']) {
-                const r = await fetch(H + u + q, { headers: { Accept: 'application/json', Authorization: 'Bearer ' + tok } });
-                const t = await r.text();
-                let d = null; try { d = JSON.parse(t); } catch {}
-                const list = Array.isArray(d) ? d : (d && (d.orders || d.content || d.items || d.data || d.records)) || [];
-                const dates = list.map((o) => o.createdAt || o.createdDate || o.placedAt || o.date || (typeof o.requiredDeliveryDate === 'number' ? new Date(o.requiredDeliveryDate * 1000).toISOString() : null)).filter(Boolean).sort();
-                out.tries.push({ u, status: r.status, top_keys: d && !Array.isArray(d) ? Object.keys(d) : 'array', meta: d && !Array.isArray(d) ? Object.fromEntries(Object.entries(d).filter(([, v]) => typeof v !== 'object')) : null, count: list.length, first_item_keys: list[0] ? Object.keys(list[0]) : [], oldest: dates[0], newest: dates[dates.length - 1], snippet: r.ok ? undefined : t.slice(0, 200),
-                    sample: list[0] ? { orderCost: list[0].orderCost, creationDate: list[0].creationDate, finishedDate: list[0].finishedDate, requiredDeliveryDate: list[0].requiredDeliveryDate, deliveryFee: list[0].deliveryFee, paymentType: list[0].paymentType, currency: list[0].currency, serviceType: list[0].serviceType, line0: list[0].orderLines && list[0].orderLines[0] ? Object.fromEntries(Object.entries(list[0].orderLines[0]).filter(([, v]) => typeof v !== 'object')) : null } : null,
-                    statuses: list.reduce((m, o) => { const k = o.merchantOrderStatus + '/' + o.deliveryStatus; m[k] = (m[k] || 0) + 1; return m; }, {}) });
-            }
-            return send(res, 200, out);
         }
 
         if (url.pathname === '/api/admin/sync-jobs' && user.role === 'owner') {
