@@ -13,7 +13,7 @@
 
 const NOTES = {
     hungerstation: 'Prefer official Partner API (catalog, orders, promotions). Portal fallback: partner-app.hungerstation.com.',
-    jahez: 'Partner registration at integration-portal.jahez.net. Portal fallback: portal.jahez.net.',
+    jahez: 'Credential login to portal.jahez.net; order history via the portal JSON API (mapped live 2026-12-07). Official alternative: integration-portal.jahez.net (needs Secret Code + API key from integration@jahez.net).',
     toyou: 'Merchant public API, official sample client on GitHub. Portal fallback: merchant.toyou.io.',
     keeta: 'Open platform with merchant access tokens (api-docs.mykeeta.com). Portal fallback: merchant.mykeeta.com.',
     ninja: 'No public partner docs found. Seller portal: ninjasellers.com.',
@@ -69,6 +69,11 @@ export async function getConnector(platform) {
     if (platform === 'hungerstation' && process.env.HS_PORTAL !== '0') {
         const { hungerstationPortal } = await import('./hs-portal.js');
         return hungerstationPortal();
+    }
+    // Jahez portal connector (default for Jahez). Set JZ_PORTAL=0 for the stub.
+    if (platform === 'jahez' && process.env.JZ_PORTAL !== '0') {
+        const { jahezPortal } = await import('./jahez-portal.js');
+        return jahezPortal();
     }
     return stub(platform);
 }
