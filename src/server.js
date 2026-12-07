@@ -110,6 +110,7 @@ const server = http.createServer(async (req, res) => {
             if (token) { store.remove('sessions', (s) => s.token === token); await store.flush(); }
             return send(res, 200, { ok: true }, { 'set-cookie': 'th_session=; HttpOnly; Path=/; Max-Age=0' });
         }
+        if (url.pathname === '/health') return send(res, 200, { ok: true, at: new Date().toISOString() });
         if (!url.pathname.startsWith('/api/')) {
             const file = path.join(PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
             if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
@@ -264,6 +265,15 @@ const server = http.createServer(async (req, res) => {
                 .map(({ vault_ref, ...safe }) => ({ ...safe, password: '••••••••' }));
             return send(res, 200, { accounts });
         }
+        const syncMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)\/sync$/);
+        if (syncMatch && req.method === 'POST') {
+            if (!canAccess(syncMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const acc = store.one('platform_accounts', (a) => a.id === syncMatch[2] && a.brand_id === syncMatch[1]);
+            if (!acc) return send(res, 404, { error: 'not_found' });
+            const result = await scheduler.syncAccount(acc);
+            const fresh = store.one('platform_accounts', (a) => a.id === acc.id);
+            return send(res, 200, { ok: !!(result && result.ok), reason: result && result.reason || null, rows: fresh.last_rows || 0, last_sync_at: fresh.last_sync_at, last_error: fresh.last_error || null });
+        }
         if (accMatch && req.method === 'POST') {
             const { platform, username, password } = await readBody(req);
             if (!PLATFORMS.includes(platform) || !username || !password) return send(res, 400, { error: 'bad_request', platforms: PLATFORMS });
@@ -329,7 +339,7 @@ const server = http.createServer(async (req, res) => {
                 : result.reason === 'invalid_credentials' ? 'invalid_credentials'
                 : result.reason === 'needs_2fa' ? 'needs_2fa'
                 : 'needs_setup';
-            store.update('platform_accounts', acc.id, { status, last_error: result.ok ? null : result.reason });
+            store.update('platform_accounts', acc.id, { status, last_error: result.ok ? null : result.reason, last_sync_at: new Date().toISOString(), last_rows: pulled });
             await store.flush();
             const { vault_ref, ...safe } = store.one('platform_accounts', (a) => a.id === acc.id);
             return send(res, 200, { account: safe, verify: result });
