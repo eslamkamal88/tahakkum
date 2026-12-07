@@ -145,6 +145,41 @@ const server = http.createServer(async (req, res) => {
             return send(res, 200, { merchant: { id: merchant.id, email: merchant.email, role: 'merchant' }, brand });
         }
 
+        // Owner-only: list merchant logins (no password hashes) with their brands.
+        if (url.pathname === '/api/admin/merchants' && req.method === 'GET' && user.role === 'owner') {
+            const merchants = store.find('users', (u) => u.role === 'merchant').map((m) => ({
+                id: m.id, email: m.email, name: m.name || '',
+                brands: store.find('brands', (b) => b.tenant_id === m.id).map((b) => ({ id: b.id, name_ar: b.name_ar, name_en: b.name_en })),
+            }));
+            return send(res, 200, { merchants });
+        }
+
+        // Owner-only: remove a merchant login, its brands and everything tied to them.
+        const delMerchMatch = url.pathname.match(/^\/api\/admin\/merchants\/([^/]+)$/);
+        if (delMerchMatch && req.method === 'DELETE' && user.role === 'owner') {
+            const merchant = store.one('users', (u) => u.id === delMerchMatch[1] && u.role === 'merchant');
+            if (!merchant) return send(res, 404, { error: 'not_found' });
+            const brands = store.find('brands', (b) => b.tenant_id === merchant.id);
+            const brandIds = new Set(brands.map((b) => b.id));
+            const count = (col) => store.find(col, (x) => brandIds.has(x.brand_id)).length;
+            const removed = {
+                user: merchant.email,
+                brands: brands.map((b) => b.name_ar || b.name_en),
+                platform_accounts: count('platform_accounts'), orders: count('orders'), order_items: count('order_items'),
+                menu_items: count('menu_items'), offers: count('offers'), payouts: count('payouts'), ratings: count('ratings'),
+                sync_jobs: count('sync_jobs'), reports: count('reports'),
+            };
+            for (const col of ['platform_accounts', 'orders', 'order_items', 'menu_items', 'offers', 'payouts', 'ratings', 'sync_jobs', 'reports']) {
+                store.remove(col, (x) => brandIds.has(x.brand_id));
+            }
+            store.remove('brands', (b) => brandIds.has(b.id));
+            store.remove('sessions', (s) => s.user_id === merchant.id);
+            store.remove('users', (u) => u.id === merchant.id);
+            store.insert('audit_log', { actor: user.email, action: 'merchant_removed', merchant: merchant.email, brands: removed.brands });
+            await store.flush();
+            return send(res, 200, { ok: true, removed });
+        }
+
         // Self-service: any signed-in user adds a brand to their own account.
         if (url.pathname === '/api/brands' && req.method === 'POST') {
             const { name_ar, name_en } = await readBody(req);
