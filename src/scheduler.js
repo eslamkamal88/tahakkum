@@ -17,12 +17,20 @@ export function startScheduler(store, log = console.log) {
             brand_id: acc.brand_id, platform_account_id: acc.id,
             kind: 'orders', started_at: new Date().toISOString(), status: 'running',
         });
-        const result = await connector.fetchOrders(acc, { readSecret });
+        let result;
+        try { result = await connector.fetchOrders(acc, { readSecret }); }
+        catch (e) { result = { ok: false, reason: 'connector_exception' }; }
+        const nowIso = new Date().toISOString();
+        store.update('platform_accounts', acc.id, {
+            last_sync_at: nowIso,
+            last_error: result.ok ? null : (result.reason || 'unknown'),
+            last_rows: result.ok ? result.orders.length : 0,
+        });
         if (!result.ok && /_not_mapped$/.test(result.reason || '')) {
             // Endpoint not mapped yet for this connector: not an account failure.
             store.update('sync_jobs', job.id, { status: 'skipped', error: result.reason, finished_at: new Date().toISOString() });
             await store.flush();
-            return;
+            return result;
         }
         if (result.ok) {
             if (result.orders.length) {
@@ -37,14 +45,17 @@ export function startScheduler(store, log = console.log) {
             await store.flush();
         } else {
             const failures = (acc.consecutive_failures || 0) + 1;
+            const reasonStatus = result.reason === 'invalid_credentials' ? 'invalid_credentials'
+                : result.reason === 'needs_2fa' ? 'needs_2fa' : null;
             store.update('platform_accounts', acc.id, {
                 consecutive_failures: failures,
-                status: failures >= MAX_CONSECUTIVE_FAILURES ? 'broken' : acc.status,
+                status: reasonStatus || (failures >= MAX_CONSECUTIVE_FAILURES ? 'broken' : acc.status),
             });
             store.update('sync_jobs', job.id, { status: 'failed', error: result.reason, finished_at: new Date().toISOString() });
             await store.flush();
             log(`[sync] ${acc.platform} for account ${acc.id} failed: ${result.reason}`);
         }
+        return result;
     }
 
     async function tick() {
@@ -77,5 +88,8 @@ export function startScheduler(store, log = console.log) {
 
     const timer = setInterval(tick, ORDERS_INTERVAL_MS);
     timer.unref();
-    return { tick, stop: () => clearInterval(timer) };
+    // Free hosting sleeps and restarts: sync shortly after every boot too.
+    const boot = setTimeout(() => tick().catch((e) => log(`[sync] boot tick failed: ${e.message || e}`)), 20000);
+    boot.unref();
+    return { tick, syncAccount, stop: () => clearInterval(timer) };
 }
