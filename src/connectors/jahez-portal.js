@@ -91,7 +91,7 @@ async function loginForToken(username, password) {
     return { ok: false, reason: 'token_not_found_in_redirects' };
 }
 
-function mapOrder(o) {
+export function mapOrder(o) {
     const code = String(o.orderStatusCode || '').toUpperCase();
     let status = STATUS_LABELS[code] || (code ? code.toLowerCase() : 'unknown');
     if (code === 'T' && o.isDelivered) status = 'completed';
