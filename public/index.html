@@ -150,16 +150,30 @@ td { padding: 11px 10px; }
 <script>
 const $ = (id) => document.getElementById(id);
 const PLATFORM_AR = { hungerstation:'هنقرستيشن', jahez:'جاهز', toyou:'تويو', keeta:'كيتا', ninja:'نينجا', chefz:'ذا شيفز' };
-const ERR_AR = { invalid_credentials:'بيانات الدخول غير صحيحة', needs_2fa:'الحساب يطلب رمز تحقق', portal_unreachable:'تعذر الوصول للبوابة', rate_limited:'البوابة رفضت بسبب كثرة المحاولات', session_expired:'انتهت الجلسة', portal_unexpected_response:'رد غير متوقع من البوابة', connector_not_implemented:'الربط لهذا التطبيق لم يُبنَ بعد', connector_exception:'خطأ داخلي في الربط' };
+const ERR_AR = { invalid_credentials:'بيانات الدخول غير صحيحة', needs_2fa:'الحساب يطلب رمز تحقق', portal_unreachable:'تعذر الوصول للبوابة', rate_limited:'البوابة رفضت بسبب كثرة المحاولات', session_expired:'انتهت الجلسة', portal_unexpected_response:'رد غير متوقع من البوابة', connector_not_implemented:'الربط لهذا التطبيق لم يُبنَ بعد', cloudflare_blocked:'البوابة تحجب الخادم، والسحب يتم عبر المتصفح', connector_exception:'خطأ داخلي في الربط' };
 function syncInfo(acc) {
+    const pend = acc.pending_pull ? ' · <span style="color:#b26a00">طلب سحب جاري التنفيذ...</span>' : '';
     const t = acc.last_sync_at ? new Date(acc.last_sync_at).toLocaleString('ar-EG') : 'لم تتم مزامنة بعد';
     const e = acc.last_error ? ` · <span style="color:#b3261e">${ERR_AR[acc.last_error] || acc.last_error}</span>` : (acc.last_sync_at ? ` · تم سحب ${acc.last_rows || 0} طلب` : '');
-    return `<div class="mut" id="syncinfo-${acc.platform}">آخر مزامنة: ${t}${e}</div>`;
+    return `<div class="mut" id="syncinfo-${acc.platform}">آخر مزامنة: ${t}${e}${pend}</div>`;
 }
-async function syncNow(platform, accId, btn) {
-    btn.disabled = true; btn.textContent = '...جاري المزامنة';
-    try { await api(`/api/brands/${currentBrand}/platform-accounts/${accId}/sync`, { method: 'POST' }); } catch (e) {}
-    selectBrand(currentBrand);
+async function pullNow(accId, btn) {
+    // One button for every connected app: the server pulls immediately when it
+    // can reach the platform; otherwise the request stays pending and the
+    // approved browser route finishes it (Jahez today), usually within minutes.
+    btn.disabled = true; btn.textContent = '...جاري الطلب';
+    let r = null;
+    try { r = await api(`/api/brands/${currentBrand}/platform-accounts/${accId}/pull-request`, { method: 'POST' }); } catch (e) {}
+    if (r && r.immediate) { await selectBrand(currentBrand); return; }
+    let tries = 0;
+    const timer = setInterval(async () => {
+        tries++;
+        try { await selectBrand(currentBrand); } catch (e) {}
+        const info = document.querySelector(`button[data-pull="${accId}"]`);
+        const stillPending = info && info.disabled;
+        if (!stillPending || tries >= 20) clearInterval(timer);
+    }, 30000);
+    await selectBrand(currentBrand);
 }
 const STATUS_AR = { active:'نشط', pending:'قيد الربط', needs_setup:'يحتاج إعداد', needs_2fa:'يحتاج رمز تحقق', broken:'متوقف', invalid_credentials:'بيانات الدخول غير صحيحة' };
 let brands = [], currentBrand = null, meRole = 'merchant';
@@ -380,7 +394,7 @@ function renderAppSections(d, accounts) {
         card.innerHTML = `
             <div class="apphead"><b>${ar}</b>${v.demo ? '<span class="demobadge">تجريبي</span>' : ''}${acc ? credHtml : ''}<span class="spacer" style="flex:1"></span></div>
             ${acc ? '' : credHtml}
-            ${acc ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${syncInfo(acc)}<button class="small" data-sync="${acc.id}">زامن الآن</button></div>` : ''}
+            ${acc ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${syncInfo(acc)}<button class="small" data-pull="${acc.id}" ${acc.pending_pull ? "disabled" : ""}>سحب الطلبات الآن</button></div>` : ''}
             <div class="ministats">
                 <div><b>${v.orders}</b>الطلبات</div>
                 <div><b>${v.gross.toLocaleString('en-US')}</b>قبل النسبة</div>
@@ -405,8 +419,8 @@ function renderAppSections(d, accounts) {
         for (const m of items) list.appendChild(menuRow(m));
         const addBtn = card.querySelector('button[data-add]');
         addBtn.onclick = () => addProduct(p);
-        const syncBtn = card.querySelector('button[data-sync]');
-        if (syncBtn) syncBtn.onclick = () => syncNow(p, syncBtn.dataset.sync, syncBtn);
+        const pullBtn = card.querySelector('button[data-pull]');
+        if (pullBtn) pullBtn.onclick = () => pullNow(pullBtn.dataset.pull, pullBtn);
         const connBtn = card.querySelector('button[data-p]');
         if (connBtn && !acc) connBtn.onclick = () => connect(p);
     }
