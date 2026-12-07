@@ -76,22 +76,33 @@ export function toyouPortal() {
             // The merchant portal's own endpoints (from its JS bundle): orders
             // live under /delivery/v1/merchant/orders. The public integration
             // path /publicorders/v1/orders is kept as a fallback.
-            let res = null, used = '';
-            for (const u of [`${HOST}/delivery/v1/merchant/orders`, `${HOST}/publicorders/v1/orders`]) {
-                try {
-                    res = await fetch(u, { headers: { Accept: 'application/json', Authorization: `Bearer ${session.authToken}` } });
-                    used = u;
-                } catch (e) {
-                    return { ok: false, reason: 'portal_unreachable', orders: [] };
-                }
-                if (res.ok) break;
-            }
-            if (res.status === 401) return { ok: false, reason: 'session_expired', orders: [] };
-            if (!res.ok) return { ok: false, reason: `orders_http_${res.status}`, orders: [] };
-            let data;
-            try { data = await res.json(); } catch { return { ok: false, reason: 'orders_bad_json', orders: [] }; }
-            const list = Array.isArray(data) ? data : (data.orders || data.content || data.items || data.data || data.records || []);
-            const orders = list.map((o) => {
+            // The merchant endpoint is paged (0-based `page`, `size`) and sorted
+        // oldest first, so page 0 only has the oldest orders. Read page 0 to get
+        // `total`, then read the newest pages.
+        const SIZE = 100, MAX_PAGES = 8;
+        const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}` };
+        const getPage = async (n) => {
+            let r;
+            try { r = await fetch(`${HOST}/delivery/v1/merchant/orders?page=${n}&size=${SIZE}`, { headers: hdr }); }
+            catch (e) { return { err: 'portal_unreachable' }; }
+            if (r.status === 401) return { err: 'session_expired' };
+            if (!r.ok) return { err: `orders_http_${r.status}` };
+            try { return { data: await r.json() }; } catch { return { err: 'orders_bad_json' }; }
+        };
+        const first = await getPage(0);
+        if (first.err) return { ok: false, reason: first.err, orders: [] };
+        const total = Number(first.data && first.data.total) || 0;
+        const lastPage = Math.max(0, Math.ceil(total / SIZE) - 1);
+        const pageNums = [];
+        for (let n = lastPage; n >= Math.max(0, lastPage - MAX_PAGES + 1); n--) pageNums.push(n);
+        const list = [];
+        for (const n of pageNums) {
+            const pg = n === 0 ? first : await getPage(n);
+            if (pg.err) return { ok: false, reason: pg.err, orders: [] };
+            const d = pg.data;
+            list.push(...(Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || [])));
+        }
+        const orders = list.map((o) => {
                 let gross = Number(o.totalPrice ?? o.total ?? o.totalAmount ?? o.amount ?? o.price
                     ?? o.orderPrice ?? o.finalPrice ?? (o.payment && (o.payment.total ?? o.payment.amount)) ?? 0) || 0;
                 if (!gross && Array.isArray(o.orderLines)) {
