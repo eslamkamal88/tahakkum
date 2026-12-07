@@ -98,6 +98,82 @@ function brandDashboard(brandId) {
     };
 }
 
+
+const isCancelled = (o) => String(o.status || '').includes('cancel');
+const r2 = (n) => Math.round(n * 100) / 100;
+// All-apps analytics for the dashboard / sales / operations / orders sections.
+function brandAnalytics(brandId, days, platformFilter, statusFilter) {
+    const brand = store.one('brands', (b) => b.id === brandId) || {};
+    const rates = brand.commission_rates || {};
+    const accounts = store.find('platform_accounts', (a) => a.brand_id === brandId);
+    const nowMs = Date.now();
+    const keys = [];
+    for (let i = days - 1; i >= 0; i--) keys.push(dayKey(nowMs - i * 86400000));
+    const all = store.find('orders', (o) => o.brand_id === brandId && keys.includes(dayKey(o.placed_at)));
+    const per = {};
+    for (const p of PLATFORMS) {
+        const po = all.filter((o) => o.platform === p);
+        const ok = po.filter((o) => !isCancelled(o));
+        const canc = po.filter(isCancelled);
+        const acc = accounts.find((a) => a.platform === p);
+        const rate = rates[p];
+        const hasRate = rate !== undefined && rate !== null && rate !== '';
+        const gross = r2(ok.reduce((s, o) => s + o.gross, 0));
+        let source = 'not_connected';
+        if (po.length) source = po.every((o) => o.demo === true) ? 'demo' : 'real';
+        else if (acc) source = acc.status === 'active' ? 'real_no_orders' : 'connected_not_working';
+        const hours = Array(24).fill(0);
+        for (const o of ok) hours[new Date(new Date(o.placed_at).getTime() + RIYADH_MS).getUTCHours()]++;
+        per[p] = {
+            source, account_status: acc ? acc.status : null, last_error: acc ? acc.last_error || null : null,
+            orders: ok.length, cancelled: canc.length, gross,
+            cancelled_gross: r2(canc.reduce((s, o) => s + o.gross, 0)),
+            net: hasRate ? r2(gross * (1 - Number(rate) / 100)) : null, commission_pct: hasRate ? Number(rate) : null,
+            avg_order: ok.length ? r2(gross / ok.length) : 0,
+            cancel_rate: po.length ? r2((canc.length / po.length) * 100) : 0,
+            hours,
+        };
+    }
+    const series = keys.map((k) => {
+        const row = { day: k, orders: 0, gross: 0 };
+        for (const p of PLATFORMS) row[p] = 0;
+        for (const o of all) if (dayKey(o.placed_at) === k && !isCancelled(o)) { row.orders++; row.gross += o.gross; row[o.platform] += o.gross; }
+        row.gross = r2(row.gross);
+        for (const p of PLATFORMS) row[p] = r2(row[p]);
+        return row;
+    });
+    const ok = all.filter((o) => !isCancelled(o));
+    const gross = r2(ok.reduce((s, o) => s + o.gross, 0));
+    const nets = PLATFORMS.map((p) => per[p].net);
+    const wd = Array(7).fill(0);
+    for (const o of ok) wd[new Date(new Date(o.placed_at).getTime() + RIYADH_MS).getUTCDay()]++;
+    const hours = Array(24).fill(0);
+    for (const p of PLATFORMS) per[p].hours.forEach((n, i) => { hours[i] += n; });
+    const byStatus = {};
+    for (const o of all) byStatus[o.status] = (byStatus[o.status] || 0) + 1;
+    let list = all.slice();
+    if (platformFilter) list = list.filter((o) => o.platform === platformFilter);
+    if (statusFilter === 'cancelled') list = list.filter(isCancelled);
+    else if (statusFilter === 'completed') list = list.filter((o) => !isCancelled(o));
+    list.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
+    return {
+        days, from: keys[0], to: keys[keys.length - 1],
+        totals: {
+            orders: ok.length, cancelled: all.length - ok.length, gross,
+            avg_order: ok.length ? r2(gross / ok.length) : 0,
+            cancel_rate: all.length ? r2(((all.length - ok.length) / all.length) * 100) : 0,
+            net_known_apps: nets.filter((n) => n !== null).length,
+        },
+        by_platform: per, series, hours, weekdays: wd, by_status: byStatus,
+        orders_total: list.length,
+        orders: list.slice(0, 50).map((o) => ({ id: o.platform_order_id, platform: o.platform, status: o.status, gross: o.gross, at: o.placed_at, demo: o.demo === true })),
+        sections: {
+            dashboard: 'ready', sales: 'ready', operations: 'ready', orders: 'ready',
+            customers: 'unavailable', rewards: 'unavailable',
+        },
+    };
+}
+
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const user = currentUser(req);
@@ -199,6 +275,14 @@ const server = http.createServer(async (req, res) => {
             const b = store.one('brands', (x) => x.id === brandId);
             return b && (user.role === 'owner' || b.tenant_id === user.id) ? b : null;
         };
+
+        const anMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/analytics$/);
+        if (anMatch) {
+            if (!canAccess(anMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 7));
+            const pf = PLATFORMS.includes(url.searchParams.get('platform')) ? url.searchParams.get('platform') : null;
+            return send(res, 200, brandAnalytics(anMatch[1], days, pf, url.searchParams.get('status')));
+        }
 
         const dashMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/dashboard$/);
         if (dashMatch) {
