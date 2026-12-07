@@ -33,15 +33,27 @@ export class Store {
         this.queue = this.queue.then(fn).catch((e) => console.error('[store] persist error:', e.message || e));
     }
     async flush() { await this.queue; }
-    _persist(col, id, row) {
-        this._enqueue(() => this.db.execute({
-            sql: 'INSERT INTO entities (collection, id, data) VALUES (?, ?, ?) ON CONFLICT(collection, id) DO UPDATE SET data = excluded.data',
-            args: [col, id, JSON.stringify(row)],
-        }));
+    // Writes are coalesced: many inserts in one tick become a few batched
+    // round trips to Turso instead of one network call per row.
+    _queueWrite(col, id, row) {
+        if (!this.pending) this.pending = new Map();
+        this.pending.set(col + '\u0000' + id, { col, id, row });
+        if (this._scheduled) return;
+        this._scheduled = true;
+        this._enqueue(async () => {
+            this._scheduled = false;
+            const items = [...this.pending.values()];
+            this.pending.clear();
+            for (let i = 0; i < items.length; i += 100) {
+                const stmts = items.slice(i, i + 100).map((it) => it.row
+                    ? { sql: 'INSERT INTO entities (collection, id, data) VALUES (?, ?, ?) ON CONFLICT(collection, id) DO UPDATE SET data = excluded.data', args: [it.col, it.id, JSON.stringify(it.row)] }
+                    : { sql: 'DELETE FROM entities WHERE collection = ? AND id = ?', args: [it.col, it.id] });
+                await this.db.batch(stmts, 'write');
+            }
+        });
     }
-    _persistDelete(col, id) {
-        this._enqueue(() => this.db.execute({ sql: 'DELETE FROM entities WHERE collection = ? AND id = ?', args: [col, id] }));
-    }
+    _persist(col, id, row) { this._queueWrite(col, id, row); }
+    _persistDelete(col, id) { this._queueWrite(col, id, null); }
 
     insert(col, row) {
         row.id = row.id || (col.slice(0, 3) + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
