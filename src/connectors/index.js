@@ -71,6 +71,14 @@ export async function getConnector(platform) {
         return hungerstationPortal();
     }
     // Jahez portal connector (default for Jahez). Set JZ_PORTAL=0 for the stub.
+    // Jahez official integration API (opt-in until Jahez issues the keys):
+    // set JZ_MODE=api once integration@jahez.net sends the Secret Key + API
+    // key; account username = API key, account password = Secret Key. Portal
+    // connector stays the default meanwhile (JZ_PORTAL=0 forces the stub).
+    if (platform === 'jahez' && process.env.JZ_MODE === 'api') {
+        const { jahezApi } = await import('./jahez-api.js');
+        return jahezApi();
+    }
     if (platform === 'jahez' && process.env.JZ_PORTAL !== '0') {
         const { jahezPortal } = await import('./jahez-portal.js');
         return jahezPortal();
