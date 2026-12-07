@@ -156,8 +156,32 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     if (statusFilter === 'cancelled') list = list.filter(isCancelled);
     else if (statusFilter === 'completed') list = list.filter((o) => !isCancelled(o));
     list.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
+    // Customers: anonymous counts only (hashed ids). New = first order we hold for this brand falls in the window.
+    const brandOrders = store.find('orders', (o) => o.brand_id === brandId && !isCancelled(o));
+    const firstSeen = new Map();
+    for (const o of brandOrders) {
+        if (!o.customer_hash) continue;
+        const t0 = new Date(o.placed_at).getTime();
+        if (!firstSeen.has(o.customer_hash) || t0 < firstSeen.get(o.customer_hash)) firstSeen.set(o.customer_hash, t0);
+    }
+    const winStart = new Date(keys[0] + 'T00:00:00+03:00').getTime();
+    const inWin = ok.filter((o) => o.customer_hash && !o.demo);
+    const custMap = new Map();
+    for (const o of inWin) custMap.set(o.customer_hash, (custMap.get(o.customer_hash) || 0) + 1);
+    let newC = 0, retC = 0, repeat = 0;
+    for (const [h, n] of custMap) { if (firstSeen.get(h) >= winStart) newC++; else retC++; if (n > 1) repeat++; }
+    const realOrders = ok.filter((o) => !o.demo).length;
+    const customers = {
+        covered_orders: inWin.length, real_orders: realOrders,
+        unique: custMap.size, new: newC, returning: retC, repeat_in_period: repeat,
+        history_note: 'العميل الجديد = أول طلب له ضمن البيانات المسحوبة (آخر 800 طلب من تويو).',
+        by_platform: Object.fromEntries(PLATFORMS.map((p) => {
+            const set = new Set(inWin.filter((o) => o.platform === p).map((o) => o.customer_hash));
+            return [p, set.size];
+        })),
+    };
     return {
-        days, from: keys[0], to: keys[keys.length - 1],
+        days, from: keys[0], to: keys[keys.length - 1], customers,
         totals: {
             orders: ok.length, cancelled: all.length - ok.length, gross,
             avg_order: ok.length ? r2(gross / ok.length) : 0,
@@ -169,7 +193,7 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
         orders: list.slice(0, 50).map((o) => ({ id: o.platform_order_id, platform: o.platform, status: o.status, gross: o.gross, at: o.placed_at, demo: o.demo === true })),
         sections: {
             dashboard: 'ready', sales: 'ready', operations: 'ready', orders: 'ready',
-            customers: 'unavailable', rewards: 'unavailable',
+            customers: inWin.length ? 'ready' : 'unavailable', rewards: 'unavailable',
         },
     };
 }
