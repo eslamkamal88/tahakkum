@@ -221,6 +221,15 @@ const server = http.createServer(async (req, res) => {
         }
         if (url.pathname === '/health') return send(res, 200, { ok: true, at: new Date().toISOString() });
 
+        // Shared check for the import-token routes (env JZ_IMPORT_TOKEN).
+        const importTokenOk = (req) => {
+            const expected = process.env.JZ_IMPORT_TOKEN || '';
+            if (!expected) return 'unconfigured';
+            const got = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+            const ab = Buffer.from(got), bb = Buffer.from(expected);
+            return got && ab.length === bb.length && crypto.timingSafeEqual(ab, bb) ? 'ok' : 'bad';
+        };
+
         // Jahez integration webhook (official push path, prepped 2026-12-07,
         // UNTESTED until Jahez registers it): their integration team POSTs
         // order-create / order-update events to a URL + inbound key you give
@@ -334,6 +343,36 @@ const server = http.createServer(async (req, res) => {
             await store.flush();
             return send(res, 200, { ok: true, created, updated, skipped }, cors);
         }
+        // Watcher-facing pull-request queue (generic per platform, added
+        // 2026-12-07): the dashboard's sync button creates a request; when
+        // the server cannot reach the portal itself (Jahez is Cloudflare-
+        // blocked from Render), the approved browser-route watcher picks it
+        // up here, pulls the orders through a logged-in portal session,
+        // imports them via /api/import/jahez and marks the request complete.
+        if (url.pathname === '/api/pull-requests/pending' && req.method === 'GET') {
+            const t = importTokenOk(req);
+            if (t === 'unconfigured') return send(res, 503, { error: 'import_not_configured' });
+            if (t !== 'ok') return send(res, 401, { error: 'invalid_token' });
+            const pending = store.find('pull_requests', (p) => p.status === 'pending')
+                .sort((a, b) => String(a.requested_at).localeCompare(String(b.requested_at)))[0] || null;
+            return send(res, 200, { pending });
+        }
+        if (url.pathname === '/api/pull-requests/complete' && req.method === 'POST') {
+            const t = importTokenOk(req);
+            if (t === 'unconfigured') return send(res, 503, { error: 'import_not_configured' });
+            if (t !== 'ok') return send(res, 401, { error: 'invalid_token' });
+            let body;
+            try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad_json' }); }
+            const row = store.one('pull_requests', (p) => p.id === String(body && body.id || ''));
+            if (!row) return send(res, 404, { error: 'not_found' });
+            store.update('pull_requests', row.id, {
+                status: body.ok ? 'done' : 'failed', finished_at: new Date().toISOString(),
+                result: { created: Number(body.created) || 0, updated: Number(body.updated) || 0, error: body.error || null },
+            });
+            await store.flush();
+            return send(res, 200, { ok: true });
+        }
+
         if (!url.pathname.startsWith('/api/')) {
             const file = path.join(PUBLIC_DIR, url.pathname === '/' ? 'index.html' : url.pathname);
             if (file.startsWith(PUBLIC_DIR) && fs.existsSync(file) && fs.statSync(file).isFile()) {
@@ -528,8 +567,37 @@ const server = http.createServer(async (req, res) => {
         if (accMatch && !canAccess(accMatch[1])) return send(res, 403, { error: 'forbidden' });
         if (accMatch && req.method === 'GET') {
             const accounts = store.find('platform_accounts', (a) => a.brand_id === accMatch[1])
-                .map(({ vault_ref, ...safe }) => ({ ...safe, password: '••••••••' }));
+                .map(({ vault_ref, ...safe }) => ({ ...safe, password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending') }));
             return send(res, 200, { accounts });
+        }
+        const pullReqMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)\/pull-request$/);
+        if (pullReqMatch && req.method === 'POST') {
+            // One on-demand sync button for every connected app (user's ask,
+            // 2026-12-07): try the server-side connector right away; when the
+            // portal blocks datacenter access (Jahez/Cloudflare today), the
+            // request stays pending for the approved browser-route watcher.
+            if (!canAccess(pullReqMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const acc = store.one('platform_accounts', (a) => a.id === pullReqMatch[2] && a.brand_id === pullReqMatch[1]);
+            if (!acc) return send(res, 404, { error: 'not_found' });
+            const existingPending = store.one('pull_requests', (p) => p.account_id === acc.id && p.status === 'pending');
+            if (existingPending) return send(res, 200, { ok: true, id: existingPending.id, pending: true, already: true });
+            const row = store.insert('pull_requests', { brand_id: pullReqMatch[1], account_id: acc.id, platform: acc.platform, status: 'pending', requested_at: new Date().toISOString(), requested_by: user.email });
+            await store.flush();
+            let result = null;
+            try { result = await scheduler.syncAccount(acc); } catch (e) { result = { ok: false, reason: 'connector_exception' }; }
+            if (result && result.ok) {
+                const fresh = store.one('platform_accounts', (a) => a.id === acc.id);
+                store.update('pull_requests', row.id, { status: 'done', finished_at: new Date().toISOString(), result: { server: true, rows: (fresh && fresh.last_rows) || 0 } });
+                await store.flush();
+                return send(res, 200, { ok: true, id: row.id, immediate: true, rows: (fresh && fresh.last_rows) || 0 });
+            }
+            const reason = (result && result.reason) || 'unknown';
+            if (reason === 'cloudflare_blocked' || reason === 'portal_unreachable') {
+                return send(res, 200, { ok: true, id: row.id, pending: true, reason });
+            }
+            store.update('pull_requests', row.id, { status: 'failed', finished_at: new Date().toISOString(), result: { error: reason } });
+            await store.flush();
+            return send(res, 200, { ok: false, id: row.id, reason });
         }
         const syncMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)\/sync$/);
         if (syncMatch && req.method === 'POST') {
