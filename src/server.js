@@ -20,6 +20,14 @@ const store = new Store(DATA_DIR);
 await store.init();
 await seed(store, { quiet: true });
 const scheduler = startScheduler(store);
+const passwordChanges = new Set();
+
+function sameOrigin(req) {
+    try {
+        const proto = req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+        return req.headers.origin === new URL(`${proto}://${req.headers.host}`).origin;
+    } catch { return false; }
+}
 
 function parseCookies(req) {
     return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map((c) => {
@@ -208,7 +216,7 @@ const server = http.createServer(async (req, res) => {
         if (url.pathname === '/api/login' && req.method === 'POST') {
             const { email, password } = await readBody(req);
             const u = store.one('users', (x) => x.email === String(email || '').toLowerCase());
-            if (!u || !verifyPassword(password || '', u.password_hash)) return send(res, 401, { error: 'invalid_credentials' });
+            if (!u || passwordChanges.has(u.id) || !verifyPassword(password || '', u.password_hash)) return send(res, 401, { error: 'invalid_credentials' });
             const token = randomToken();
             store.insert('sessions', { token, user_id: u.id, expires_at: new Date(Date.now() + 30 * 86400000).toISOString() });
             await store.flush();
@@ -381,6 +389,43 @@ const server = http.createServer(async (req, res) => {
             return send(res, 404, { error: 'not_found' });
         }
         if (!user) return send(res, 401, { error: 'auth_required' });
+
+        if (url.pathname === '/api/me/password' && req.method === 'POST') {
+            const headers = { 'cache-control': 'no-store' };
+            if (user.role !== 'owner' || !sameOrigin(req)) return send(res, 403, { error: 'forbidden' }, headers);
+            if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+                return send(res, 415, { error: 'json_required' }, headers);
+            }
+            let body;
+            try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad_json' }, headers); }
+            const { currentPassword, newPassword } = body || {};
+            if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' ||
+                currentPassword.length > 256 || newPassword.length < 16 || newPassword.length > 128 ||
+                currentPassword === newPassword) {
+                return send(res, 400, { error: 'invalid_password' }, headers);
+            }
+            if (passwordChanges.has(user.id)) return send(res, 409, { error: 'change_in_progress' }, headers);
+            if (currentUser(req)?.id !== user.id || !verifyPassword(currentPassword, user.password_hash)) {
+                return send(res, 403, { error: 'incorrect_current_password' }, headers);
+            }
+            passwordChanges.add(user.id);
+            try {
+                const changed = { ...user, password_hash: hashPassword(newPassword) };
+                await store.flush();
+                // Persist both the hash and session revocation atomically before showing success.
+                await store.db.batch([
+                    { sql: "UPDATE entities SET data = ? WHERE collection = 'users' AND id = ?", args: [JSON.stringify(changed), user.id] },
+                    { sql: "DELETE FROM entities WHERE collection = 'sessions' AND json_extract(data, '$.user_id') = ?", args: [user.id] },
+                ], 'write');
+                user.password_hash = changed.password_hash;
+                store.data.sessions = store.data.sessions.filter((session) => session.user_id !== user.id);
+            } catch {
+                return send(res, 500, { error: 'password_change_failed' }, headers);
+            } finally {
+                passwordChanges.delete(user.id);
+            }
+            return send(res, 200, { ok: true }, { ...headers, 'set-cookie': 'th_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax' });
+        }
 
         if (url.pathname === '/api/me') return send(res, 200, { email: user.email, role: user.role, name: user.name });
 
