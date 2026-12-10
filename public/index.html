@@ -102,12 +102,30 @@ td { padding: 11px 10px; }
       <label>البريد الإلكتروني أو اسم المستخدم</label><input id="loginEmail" autocomplete="username">
       <label>كلمة المرور</label><input id="loginPass" type="password" autocomplete="current-password">
       <div style="margin-top:14px"><button id="loginBtn" style="width:100%">دخول</button></div>
+      <p id="passwordChanged" class="hidden" role="status">تم تغيير كلمة المرور. سجّل دخولك بكلمة المرور الجديدة.</p>
       <div class="err hidden" id="loginErr">بيانات الدخول غير صحيحة.</div>
     </div>
   </div>
 
   <div id="appView" class="hidden">
-    <div class="mast"><b>تَحكُّم</b><span class="brand" id="mastBrand"></span><span class="spacer"></span><button class="ghost" id="logoutBtn" style="color:#f2b33d;border-color:#f2b33d66">خروج</button></div>
+    <div class="mast"><b>تَحكُّم</b><span class="brand" id="mastBrand"></span><span class="spacer"></span><button class="ghost hidden" id="passwordBtn" style="color:#f2b33d;border-color:#f2b33d66">تغيير كلمة المرور</button><button class="ghost" id="logoutBtn" style="color:#f2b33d;border-color:#f2b33d66">خروج</button></div>
+    <dialog id="passwordDialog" dir="rtl" style="width:min(420px,90vw);border:0;border-radius:14px;padding:22px;color:#241b12">
+      <form id="passwordForm">
+        <h2 style="margin-top:0">تغيير كلمة مرور المالك</h2>
+        <p>سيُطلب منك تسجيل الدخول من جديد بعد حفظ كلمة المرور.</p>
+        <label for="oldPassword">كلمة المرور الحالية</label>
+        <input id="oldPassword" type="password" autocomplete="current-password" maxlength="256" required>
+        <label for="newPassword">كلمة المرور الجديدة (١٦ حرفًا على الأقل)</label>
+        <input id="newPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required>
+        <label for="confirmPassword">تأكيد كلمة المرور الجديدة</label>
+        <input id="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required>
+        <div class="err hidden" role="alert" id="passwordErr"></div>
+        <div style="margin-top:14px;display:flex;gap:8px">
+          <button id="savePassword" type="submit">حفظ كلمة المرور</button>
+          <button id="cancelPassword" class="ghost" type="button">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
     <div class="chiprow" id="brandChips"></div>
     <div class="demonote hidden" id="demoNote">الأقسام الموسومة بتجريبي تعرض أرقاما توضيحية لحين اكتمال ربطها الحقيقي. سحب الطلبات الحقيقي يعمل حاليا مع تويو.</div>
     <div class="band">
@@ -191,13 +209,56 @@ $('loginBtn').onclick = async () => {
     const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: $('loginEmail').value.trim().toLowerCase(), password: $('loginPass').value }) });
     if (!r.ok) return $('loginErr').classList.remove('hidden');
+    $('loginPass').value = '';
+    $('passwordChanged').classList.add('hidden');
     await boot();
 };
 $('logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); showLogin(); };
 
+const passwordDialog = $('passwordDialog');
+const passwordForm = $('passwordForm');
+const passwordError = $('passwordErr');
+function showPasswordError(message) {
+    passwordError.textContent = message;
+    passwordError.classList.remove('hidden');
+}
+$('passwordBtn').onclick = () => passwordDialog.showModal();
+$('cancelPassword').onclick = () => passwordDialog.close();
+passwordDialog.onclose = () => { passwordForm.reset(); passwordError.classList.add('hidden'); };
+passwordForm.onsubmit = async (event) => {
+    event.preventDefault();
+    passwordError.classList.add('hidden');
+    const currentPassword = $('oldPassword').value;
+    const newPassword = $('newPassword').value;
+    if (newPassword !== $('confirmPassword').value) return showPasswordError('كلمتا المرور الجديدتان غير متطابقتين.');
+    if (newPassword === currentPassword) return showPasswordError('اختر كلمة مرور مختلفة عن الحالية.');
+    $('savePassword').disabled = true;
+    $('cancelPassword').disabled = true;
+    try {
+        const r = await fetch('/api/me/password', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ currentPassword, newPassword }) });
+        const result = await r.json();
+        if (r.status === 401) { passwordDialog.close(); showLogin(); return; }
+        if (!r.ok || !result.ok) return showPasswordError(result.error === 'incorrect_current_password'
+            ? 'كلمة المرور الحالية غير صحيحة.' : 'تعذّر تغيير كلمة المرور. حاول مرة أخرى.');
+        passwordForm.reset();
+        passwordDialog.close();
+        $('loginErr').classList.add('hidden');
+        $('loginPass').value = '';
+        $('passwordChanged').classList.remove('hidden');
+        showLogin();
+    } catch {
+        showPasswordError('تعذّر تأكيد تغيير كلمة المرور. تحقّق من الاتصال وحاول تسجيل الدخول.');
+    } finally {
+        $('savePassword').disabled = false;
+        $('cancelPassword').disabled = false;
+    }
+};
+
 async function boot() {
     const me = await api('/api/me');
     meRole = me.role;
+    $('passwordBtn').classList.toggle('hidden', meRole !== 'owner');
     const data = await api('/api/brands');
     brands = data.brands;
     const chips = $('brandChips');
