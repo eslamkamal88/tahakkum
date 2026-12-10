@@ -91,6 +91,18 @@ td { padding: 11px 10px; }
 #appSections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 #appSections .card { margin-bottom: 0; }
 @media (max-width: 760px) { #appSections { grid-template-columns: 1fr; } body { font-size: 15.5px; } .band b { font-size: 24px; } .wrap { padding: 16px 12px 60px; } }
+.tblwrap { overflow-x: auto; -webkit-overflow-scrolling: touch; border-radius: 12px; }
+.tblwrap table { min-width: 560px; }
+.warnnote { background: #fbe3e1; border: 1px solid #b3261e44; color: #7a1a14; border-radius: 12px; padding: 10px 14px; font-size: 13.5px; font-weight: 600; margin-bottom: 10px; line-height: 1.8; }
+.passwrap { position: relative; }
+.passwrap button { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); background: transparent; color: var(--teal); padding: 6px 10px; font-size: 13px; }
+.passwrap input { padding-left: 64px; }
+@media (max-width: 560px) {
+  .band { grid-template-columns: repeat(2, 1fr) !important; }
+  .ministats { grid-template-columns: repeat(2, 1fr); }
+  .inlineform, .menuadd { grid-template-columns: 1fr; }
+  .card { padding: 16px 12px; }
+}
 </style>
 </head>
 <body>
@@ -100,7 +112,8 @@ td { padding: 11px 10px; }
     <div class="hero"><h1>تَحكُّم <b>بوابة التاجر</b></h1><p>دخول آمن لحسابك: أرقامك وطلباتك ومنيوك في مكان واحد.</p></div>
     <div class="card">
       <label>البريد الإلكتروني أو اسم المستخدم</label><input id="loginEmail" autocomplete="username">
-      <label>كلمة المرور</label><input id="loginPass" type="password" autocomplete="current-password">
+      <label>كلمة المرور</label><div class="passwrap"><input id="loginPass" type="password" autocomplete="current-password"><button type="button" id="showPass" aria-label="إظهار كلمة المرور">إظهار</button></div>
+      <div class="mut" style="margin-top:6px">نسيت كلمة المرور؟ لا توجد استعادة بالبريد حاليا؛ تواصل مع مالك الحساب لإعادة تعيينها.</div>
       <div style="margin-top:14px"><button id="loginBtn" style="width:100%">دخول</button></div>
       <p id="passwordChanged" class="hidden" role="status">تم تغيير كلمة المرور. سجّل دخولك بكلمة المرور الجديدة.</p>
       <div class="err hidden" id="loginErr">بيانات الدخول غير صحيحة.</div>
@@ -127,12 +140,14 @@ td { padding: 11px 10px; }
       </form>
     </dialog>
     <div class="chiprow" id="brandChips"></div>
-    <div class="demonote hidden" id="demoNote">الأقسام الموسومة بتجريبي تعرض أرقاما توضيحية لحين اكتمال ربطها الحقيقي. سحب الطلبات الحقيقي يعمل حاليا مع تويو.</div>
+    <div class="demonote hidden" id="demoNote"></div>
+    <div id="alerts"></div>
     <div class="band">
-      <div><b id="stOrders">-</b>الطلبات اليوم</div>
-      <div><b id="stGross">-</b>مبيعات اليوم (ر.س)</div>
-      <div><b id="stNet">-</b>صافي اليوم (ر.س)</div>
+      <div><b id="stOrders">-</b>الطلبات المكتملة اليوم</div>
+      <div><b id="stGross">-</b>مبيعات اليوم قبل النسبة (ر.س)</div>
+      <div><b id="stNet">-</b>صافي اليوم بعد النسبة (ر.س)</div>
     </div>
+    <div class="mut" id="netNote" style="margin:-6px 0 14px"></div>
     <h2>التقارير والتحليلات: كل التطبيقات</h2>
     <div class="card" id="anCard">
       <div class="chiprow" id="anTabs"></div>
@@ -142,7 +157,7 @@ td { padding: 11px 10px; }
     <h2>التطبيقات</h2>
     <div id="appSections"></div>
     <h2>الملخص المجمع: الفاتورة (اليوم)</h2>
-    <div class="card"><table><thead><tr><th>التطبيق</th><th>الطلبات</th><th>قبل النسبة (ر.س)</th><th>نسبة التطبيق %</th><th>بعد النسبة (ر.س)</th></tr></thead><tbody id="perApp"></tbody><tfoot id="perAppFoot"></tfoot></table></div>
+    <div class="card"><div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>الطلبات المكتملة</th><th>قبل النسبة (ر.س)</th><th>نسبة التطبيق %</th><th>بعد النسبة (ر.س)</th></tr></thead><tbody id="perApp"></tbody><tfoot id="perAppFoot"></tfoot></table></div></div>
     <h2>رسم المبيعات حسب التطبيق</h2>
     <div class="card" id="salesChart"></div>
     <h2>التقارير الأسبوعية (PDF)</h2>
@@ -173,7 +188,11 @@ function syncInfo(acc) {
     const pend = acc.pending_pull ? ' · <span style="color:#b26a00">طلب سحب جاري التنفيذ...</span>' : '';
     const t = acc.last_sync_at ? new Date(acc.last_sync_at).toLocaleString('ar-EG') : 'لم تتم مزامنة بعد';
     const e = acc.last_error ? ` · <span style="color:#b3261e">${ERR_AR[acc.last_error] || acc.last_error}</span>` : (acc.last_sync_at ? ` · تم سحب ${acc.last_rows || 0} طلب` : '');
-    return `<div class="mut" id="syncinfo-${acc.platform}">آخر مزامنة: ${t}${e}${pend}</div>`;
+    const base = acc.last_success_at || acc.created_at;
+    const staleDays = base ? Math.floor((Date.now() - new Date(base).getTime()) / 86400000) : 0;
+    const stale = (acc.last_error || acc.status === 'broken' || acc.status === 'active') && staleDays >= 2
+        ? `<div class="warnnote">⚠ المزامنة متوقفة منذ ${staleDays} يوم تقريبا؛ الأرقام المعروضة لهذا التطبيق قديمة. جرّب «سحب الطلبات الآن» أو راجع بيانات الربط.</div>` : '';
+    return `<div class="mut" id="syncinfo-${acc.platform}">آخر مزامنة: ${t}${e}${pend}</div>${stale}`;
 }
 async function pullNow(accId, btn) {
     // One button for every connected app: the server pulls immediately when it
@@ -193,6 +212,9 @@ async function pullNow(accId, btn) {
     }, 30000);
     await selectBrand(currentBrand);
 }
+const ORDER_STATUS_AR = { completed:'مكتمل', cancelled:'ملغي', canceled:'ملغي', taken:'تم الاستلام', ready:'جاهز', new:'جديد', pending:'قيد التنفيذ', delivered:'تم التوصيل', preparing:'قيد التحضير', accepted:'مقبول', rejected:'مرفوض', refunded:'مسترجع' };
+const orderStatusAr = (st) => ORDER_STATUS_AR[String(st || '').toLowerCase()] || st || '-';
+const shortId = (id) => { const v = String(id || ''); return v.length > 14 ? '…' + v.slice(-10) : v; };
 const STATUS_AR = { active:'نشط', pending:'قيد الربط', needs_setup:'يحتاج إعداد', needs_2fa:'يحتاج رمز تحقق', broken:'متوقف', invalid_credentials:'بيانات الدخول غير صحيحة' };
 let brands = [], currentBrand = null, meRole = 'merchant';
 
@@ -213,6 +235,7 @@ $('loginBtn').onclick = async () => {
     $('passwordChanged').classList.add('hidden');
     await boot();
 };
+$('showPass').onclick = () => { const i = $('loginPass'); const show = i.type === 'password'; i.type = show ? 'text' : 'password'; $('showPass').textContent = show ? 'إخفاء' : 'إظهار'; };
 $('logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); showLogin(); };
 
 const passwordDialog = $('passwordDialog');
@@ -295,10 +318,20 @@ async function selectBrand(id) {
     $('mastBrand').textContent = b.name_ar;
     for (const x of brands) { const el = $('chip-' + x.id); if (el) el.classList.toggle('on', x.id === id); }
     const d = await api(`/api/brands/${id}/dashboard`);
-    $('demoNote').classList.toggle('hidden', !d.demo);
+    const dn = $('demoNote');
+    if (d.demo) {
+        dn.classList.remove('hidden');
+        dn.textContent = d.demo_today && d.demo_today.orders
+            ? `تنبيه: توجد ${d.demo_today.orders} طلبات تجريبية اليوم بقيمة ${d.demo_today.gross.toLocaleString('en-US')} ر.س، وهي غير محسوبة في أي إجمالي في الصفحة. الأرقام أعلاه حقيقية فقط.`
+            : 'توجد بيانات تجريبية قديمة موسومة بتجريبي، وهي غير محسوبة في أي إجمالي. الأرقام المعروضة حقيقية فقط.';
+    } else dn.classList.add('hidden');
     $('stOrders').textContent = d.today_orders;
     $('stGross').textContent = d.today_gross.toLocaleString('en-US');
-    $('stNet').textContent = d.today_net.toLocaleString('en-US');
+    $('stNet').textContent = d.today_net === null ? '-' : d.today_net.toLocaleString('en-US');
+    $('netNote').textContent = d.today_net === null
+        ? (d.today_gross > 0 ? 'الصافي غير محسوب: أدخل نسبة كل تطبيق في بطاقته بالأسفل ليظهر الصافي. لا نفترض نسبة من عندنا.' : 'الصافي يظهر بعد أول مبيعات حقيقية وإدخال نسبة التطبيق.')
+        : (d.net_partial ? `الصافي جزئي: محسوب فقط لـ${d.net_known_apps} من ${d.net_apps_with_sales} تطبيقات لها مبيعات اليوم، لأن باقي التطبيقات لم تُدخل نسبتها بعد.` : 'الصافي محسوب من النسب المدخلة لكل تطبيق له مبيعات اليوم.')
+        + (d.today_cancelled ? ` · ملغي اليوم: ${d.today_cancelled} (غير محسوب في المبيعات).` : '');
     const accounts = (await api(`/api/brands/${id}/platform-accounts`)).accounts;
     renderAppSections(d, accounts);
     loadAnalytics();
@@ -339,19 +372,23 @@ function renderAnalytics() {
     const d = anData, el = $('anBody');
     if (!d) return;
     const t = d.totals;
-    const note = '<div class="mut" style="margin-bottom:8px">كل الأرقام بتوقيت السعودية. البيانات الحقيقية حاليا من تويو فقط، وباقي التطبيقات إما تجريبي أو غير مربوط.</div>';
+    const demoNoteAn = d.demo_summary && d.demo_summary.orders
+        ? ` توجد ${d.demo_summary.orders} طلبات تجريبية في الفترة غير محسوبة في أي رقم هنا.` : '';
+    const note = `<div class="mut" style="margin-bottom:8px">كل الأرقام بتوقيت السعودية، وحقيقية فقط؛ «الطلبات» تعني المكتملة، والملغي منفصل.${demoNoteAn}</div>`;
+    const cancelWarn = t.orders_all >= 10 && t.cancel_rate >= 15
+        ? `<div class="warnnote">⚠ نسبة الإلغاء ${t.cancel_rate}% في هذه الفترة (${t.cancelled} من ${t.orders_all} طلب)؛ راجع العمليات لمعرفة التطبيق الأعلى إلغاء.</div>` : '';
     let h = '';
     if (anTab === 'dashboard') {
-        h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>الطلبات</div><div><b>${fmt(t.gross)}</b>المبيعات (ر.س)</div><div><b>${t.cancelled}</b>الملغي</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
+        h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>الطلبات المكتملة</div><div><b>${fmt(t.gross)}</b>المبيعات قبل النسبة (ر.س)</div><div><b>${t.cancelled}</b>الملغي (من إجمالي ${t.orders_all})</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
             `<div class="mut">الفترة: ${d.from} إلى ${d.to}</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}` +
-            `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>الطلبات</th><th>المبيعات</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => fmt(v.gross)])}</tbody></table>`;
+            `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>الطلبات</th><th>المبيعات</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => fmt(v.gross)])}</tbody></table></div>`;
     } else if (anTab === 'sales') {
-        h = `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>المبيعات قبل النسبة</th><th>النسبة %</th><th>بعد النسبة</th><th>متوسط الطلب</th></tr></thead><tbody>${perAppTable(d, [(v) => fmt(v.gross), (v) => v.commission_pct === null ? '<span class="mut">-</span>' : v.commission_pct, (v) => v.net === null ? '<span class="mut">-</span>' : fmt(v.net), (v) => fmt(v.avg_order)])}</tbody><tfoot><tr><td><b>الإجمالي</b></td><td></td><td><b>${fmt(t.gross)}</b></td><td></td><td class="mut">${t.net_known_apps ? 'حسب التطبيقات اللي ليها نسبة' : '-'}</td><td><b>${fmt(t.avg_order)}</b></td></tr></tfoot></table>` +
+        h = `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>المبيعات قبل النسبة</th><th>النسبة %</th><th>بعد النسبة</th><th>متوسط الطلب</th></tr></thead><tbody>${perAppTable(d, [(v) => fmt(v.gross), (v) => v.commission_pct === null ? '<span class="mut">-</span>' : v.commission_pct, (v) => v.net === null ? '<span class="mut">-</span>' : fmt(v.net), (v) => fmt(v.avg_order)])}</tbody><tfoot><tr><td><b>الإجمالي</b></td><td></td><td><b>${fmt(t.gross)}</b></td><td></td><td>${t.net === null ? '<span class="mut">أدخل النسبة ليظهر الصافي</span>' : `<b>${fmt(t.net)}</b>${t.net_partial ? ' <span class="mut">(جزئي: تطبيقات لها نسبة فقط)</span>' : ''}`}</td><td><b>${fmt(t.avg_order)}</b></td></tr></tfoot></table></div>` +
             `<div class="subh">المبيعات اليومية (كل التطبيقات)</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}`;
     } else if (anTab === 'operations') {
-        const st = Object.entries(d.by_status).map(([k, v]) => `${k}: ${v}`).join(' · ');
+        const st = Object.entries(d.by_status).map(([k, v]) => `${orderStatusAr(k)}: ${v}`).join(' · ');
         h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>مكتمل</div><div><b>${t.cancelled}</b>ملغي</div><div><b>${t.cancel_rate}%</b>نسبة الإلغاء</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
-            `<table><thead><tr><th>التطبيق</th><th>المصدر</th><th>مكتمل</th><th>ملغي</th><th>نسبة الإلغاء %</th><th>قيمة الملغي</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => v.cancelled, (v) => v.cancel_rate, (v) => fmt(v.cancelled_gross)])}</tbody></table>` +
+            `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>مكتمل</th><th>ملغي</th><th>نسبة الإلغاء %</th><th>قيمة الملغي</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => v.cancelled, (v) => v.cancel_rate, (v) => fmt(v.cancelled_gross)])}</tbody></table></div>` +
             `<div class="subh">الطلبات حسب الساعة</div>${barSvg(d.hours.slice().reverse(), d.hours.map((_, i) => i).reverse())}` +
             `<div class="subh">الطلبات حسب اليوم</div>${barSvg(d.weekdays.slice().reverse(), WD_AR.slice().reverse())}` +
             `<div class="mut">الحالات: ${st || '-'}</div><div class="mut">وقت التحضير والتوصيل غير متاح: التطبيقات لا ترجعه في السحب الحالي.</div>`;
@@ -359,18 +396,18 @@ function renderAnalytics() {
         const opts = Object.entries(PLATFORM_AR).map(([p, ar]) => `<option value="${p}" ${anFilter.platform === p ? 'selected' : ''}>${ar}</option>`).join('');
         h = `<div style="display:flex;gap:8px;margin-bottom:10px"><select id="anPf" style="padding:8px;border-radius:10px"><option value="">كل التطبيقات</option>${opts}</select>` +
             `<select id="anSt" style="padding:8px;border-radius:10px"><option value="">كل الحالات</option><option value="completed" ${anFilter.status === 'completed' ? 'selected' : ''}>مكتمل</option><option value="cancelled" ${anFilter.status === 'cancelled' ? 'selected' : ''}>ملغي</option></select></div>` +
-            `<div class="mut">${d.orders_total} طلب في الفترة (آخر ${d.orders.length})</div><table><thead><tr><th>رقم</th><th>التطبيق</th><th>الحالة</th><th>القيمة</th><th>الوقت</th></tr></thead><tbody>` +
-            d.orders.map((o) => `<tr><td>${o.id}</td><td>${PLATFORM_AR[o.platform] || o.platform}${o.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</td><td>${o.status}</td><td>${fmt(o.gross)}</td><td>${new Date(o.at).toLocaleString('ar-EG', { timeZone: 'Asia/Riyadh' })}</td></tr>`).join('') + '</tbody></table>';
+            `<div class="mut">${d.orders_total} طلب حقيقي في الفترة (آخر ${d.orders.length} معروض؛ مرّر فوق الرقم لرؤية الرقم الكامل)</div><div class="tblwrap"><table><thead><tr><th>رقم</th><th>التطبيق</th><th>الحالة</th><th>القيمة</th><th>الوقت</th></tr></thead><tbody>` +
+            d.orders.map((o) => `<tr><td title="${String(o.id).replace(/"/g, '')}">${shortId(o.id)}</td><td>${PLATFORM_AR[o.platform] || o.platform}</td><td>${orderStatusAr(o.status)}</td><td>${fmt(o.gross)}</td><td>${new Date(o.at).toLocaleString('ar-EG', { timeZone: 'Asia/Riyadh' })}</td></tr>`).join('') + '</tbody></table>';
     } else if (anTab === 'customers') {
         const c = d.customers;
         if (!c || !c.covered_orders) h = '<div class="demonote">لا توجد بيانات عملاء في هذه الفترة. تظهر فقط للتطبيقات اللي ترجع معرّف العميل (تويو حاليا)، وتُحفظ كأرقام مجهولة بدون أسماء أو أرقام جوال.</div>';
         else h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${c.unique}</b>عملاء مختلفين</div><div><b>${c.new}</b>جدد</div><div><b>${c.returning}</b>عائدون</div><div><b>${c.repeat_in_period}</b>طلبوا أكثر من مرة</div></div>` +
             `<div class="mut">مبني على ${c.covered_orders} من ${c.real_orders} طلب حقيقي. ${c.history_note}</div><div class="mut">لا نخزن أسماء ولا أرقام: فقط معرّف مجهول مشفّر لكل عميل.</div>` +
-            `<table><thead><tr><th>التطبيق</th><th>عملاء مختلفين</th></tr></thead><tbody>${Object.entries(PLATFORM_AR).map(([p, ar]) => `<tr><td>${ar}</td><td>${c.by_platform[p] || 0}</td></tr>`).join('')}</tbody></table>`;
+            `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>عملاء مختلفين</th></tr></thead><tbody>${Object.entries(PLATFORM_AR).map(([p, ar]) => `<tr><td>${ar}</td><td>${c.by_platform[p] || 0}</td></tr>`).join('')}</tbody></table></div>`;
     } else {
-        h = '<div class="demonote">غير متاح: المكافآت ميزة داخل بوابة تويو ولا يوجد مصدر بيانات لها حاليا.</div>';
+        h = '<div class="demonote">المكافآت غير مربوطة بعد: هي ميزة داخل بوابة تويو ولا ترجع بياناتها في السحب الحالي، لذلك لا نعرض أرقاما مخترعة هنا. عند توفر مصدر رسمي لها ستظهر في هذا القسم تلقائيا؛ وحتى ذلك الحين تابع نقاط عملائك من بوابة تويو مباشرة.</div>';
     }
-    el.innerHTML = (['rewards'].includes(anTab) ? '' : note) + h;
+    el.innerHTML = (['rewards'].includes(anTab) ? '' : note + cancelWarn) + h;
     const pf = $('anPf'), st = $('anSt');
     if (pf) pf.onchange = () => { anFilter.platform = pf.value; loadAnalytics(); };
     if (st) st.onchange = () => { anFilter.status = st.value; loadAnalytics(); };
@@ -450,14 +487,16 @@ function renderAppSections(d, accounts) {
             credHtml = `<div class="inlineform" style="grid-template-columns:1fr 1fr auto">
                 <div><label>اسم المستخدم</label><input id="u-${p}" autocomplete="off"></div>
                 <div><label>كلمة المرور</label><input id="p-${p}" type="password" autocomplete="off"></div>
-                <button class="small" data-p="${p}">ربط</button></div>`;
+                <button class="small" data-p="${p}">ربط</button></div>
+                <div class="mut">بيانات الربط تُحفظ مشفرة (AES-256-GCM) على الخادم، ولا تظهر أبدا في الواجهة أو الردود؛ تُستخدم فقط لسحب طلباتك من بوابة التطبيق.</div>`;
         }
         card.innerHTML = `
             <div class="apphead"><b>${ar}</b>${v.demo ? '<span class="demobadge">تجريبي</span>' : ''}${acc ? credHtml : ''}<span class="spacer" style="flex:1"></span></div>
             ${acc ? '' : credHtml}
             ${acc ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${syncInfo(acc)}<button class="small" data-pull="${acc.id}" ${acc.pending_pull ? "disabled" : ""}>سحب الطلبات الآن</button></div>` : ''}
+            ${v.demo_orders ? `<div class="mut">يوجد ${v.demo_orders} طلب تجريبي اليوم بقيمة ${v.demo_gross.toLocaleString('en-US')} ر.س غير محسوب في أرقام هذه البطاقة.</div>` : ''}
             <div class="ministats">
-                <div><b>${v.orders}</b>الطلبات</div>
+                <div><b>${v.orders}</b>الطلبات المكتملة اليوم</div>
                 <div><b>${v.gross.toLocaleString('en-US')}</b>قبل النسبة</div>
                 <div><input class="rate" type="number" min="0" max="100" step="0.1" placeholder="%" value="${has ? r : ''}" data-p="${p}" onchange="saveRate(this)">النسبة %</div>
                 <div><b>${after === null ? '-' : after.toLocaleString('en-US', { maximumFractionDigits: 2 })}</b>بعد النسبة</div>
@@ -466,7 +505,7 @@ function renderAppSections(d, accounts) {
             ${miniChart(v.series || [])}
             <div class="subh">الطلبات الملغاة (آخر 6 شهور)${v.cancelled && v.cancelled.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</div>
             <div class="mut">${v.cancelled && v.cancelled.count ? `${v.cancelled.count} طلب ملغي بقيمة ${v.cancelled.gross.toLocaleString('en-US')} ر.س` : 'لا توجد طلبات ملغاة.'}</div>
-            ${(v.cancelled && v.cancelled.recent || []).map((c) => `<div class="row"><span>${c.date} · طلب ${c.id}</span><span class="mut">${Number(c.gross).toLocaleString('en-US')} ر.س</span></div>`).join('')}
+            ${(v.cancelled && v.cancelled.recent || []).map((c) => `<div class="row"><span title="${String(c.id).replace(/"/g, '')}">${c.date} · طلب ${shortId(c.id)}</span><span class="mut">${Number(c.gross).toLocaleString('en-US')} ر.س</span></div>`).join('')}
             <div class="subh">منيو ${ar}</div>
             <div id="menu-${p}"></div>
             <div class="menuadd">
@@ -476,7 +515,7 @@ function renderAppSections(d, accounts) {
             </div>`;
         wrap.appendChild(card);
         const list = card.querySelector('#menu-' + p);
-        list.innerHTML = items.length ? '' : '<div class="mut">لا توجد منتجات لهذا التطبيق بعد.</div>';
+        list.innerHTML = items.length ? '' : `<div class="mut">منيو ${ar} فارغ هنا لأن سحب المنيو من بوابة التطبيق غير مربوط بعد؛ الطلبات المسحوبة لا تحمل أسماء المنتجات. أضف منتجاتك يدويا من الأسفل لإدارة توفرها داخل تحكم، ولن تُنشر تلقائيا في التطبيق حتى يكتمل ربط المنيو.</div>`;
         for (const m of items) list.appendChild(menuRow(m));
         const addBtn = card.querySelector('button[data-add]');
         addBtn.onclick = () => addProduct(p);
@@ -490,7 +529,7 @@ function renderAppSections(d, accounts) {
 function menuRow(m) {
     const div = document.createElement('div');
     div.className = 'row';
-    div.innerHTML = `<span>${m.name_ar} <span class="price">${m.price} ر.س</span></span>`;
+    div.innerHTML = `<span>${m.name_ar} <span class="price">${m.price} ر.س</span>${m.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</span>`;
     const btn = document.createElement('button');
     btn.className = 'small ' + (m.available ? 'off' : 'onb');
     btn.textContent = m.available ? 'قفل المنتج' : 'تشغيل المنتج';
@@ -512,7 +551,7 @@ async function addProduct(platform) {
 
 function renderSharedMenu(menu) {
     const shared = menu.filter((m) => !m.platform);
-    $('menuList').innerHTML = shared.length ? '' : '<div class="mut">لا توجد منتجات مشتركة.</div>';
+    $('menuList').innerHTML = shared.length ? '<div class="mut">منتجات موسومة بتجريبي هي عينة بداية موحدة لكل البراندات، وليست منيوك الحقيقي؛ عدّلها أو أضف منتجاتك من بطاقات التطبيقات.</div>' : '<div class="mut">لا توجد منتجات مشتركة بعد؛ أضف منتجاتك من بطاقة كل تطبيق بالأسفل.</div>';
     for (const m of shared) $('menuList').appendChild(menuRow(m));
 }
 
@@ -565,7 +604,7 @@ function renderOffers(offers) {
         const div = document.createElement('div');
         div.className = 'row';
         const pct = o.discount_pct ? ` · خصم ${o.discount_pct}%` : '';
-        div.innerHTML = `<span>${o.title_ar}${pct}</span>`;
+        div.innerHTML = `<span>${o.title_ar}${pct}${o.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</span>`;
         const btn = document.createElement('button');
         btn.className = 'small ' + (o.active ? 'off' : 'onb');
         btn.textContent = o.active ? 'إيقاف العرض' : 'تشغيل العرض';

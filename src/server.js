@@ -62,53 +62,86 @@ const RIYADH_MS = 3 * 3600000;
 const dayKey = (t) => new Date(new Date(t).getTime() + RIYADH_MS).toISOString().slice(0, 10);
 
 function brandDashboard(brandId) {
+    // Data-trust rule: demo orders NEVER enter headline totals. They are
+    // reported separately (demo_today / per-platform demo_*) and labelled.
     const orders = store.find('orders', (o) => o.brand_id === brandId);
+    const real = orders.filter((o) => o.demo !== true);
+    const demo = orders.filter((o) => o.demo === true);
+    const brand = store.one('brands', (b) => b.id === brandId) || {};
+    const rates = brand.commission_rates || {};
     const nowMs = Date.now();
     const todayKey = dayKey(nowMs);
     const weekKeys = [];
     for (let i = 6; i >= 0; i--) weekKeys.push(dayKey(nowMs - i * 86400000));
-    const today = orders.filter((o) => dayKey(o.placed_at) === todayKey);
+    const today = real.filter((o) => dayKey(o.placed_at) === todayKey);
+    const todayOk = today.filter((o) => o.status !== 'cancelled');
+    const demoToday = demo.filter((o) => dayKey(o.placed_at) === todayKey && o.status !== 'cancelled');
     const byPlatform = {};
     for (const p of PLATFORMS) {
-        const po = today.filter((o) => o.platform === p && o.status !== 'cancelled');
-        const week = orders.filter((o) => o.platform === p && o.status !== 'cancelled' && weekKeys.includes(dayKey(o.placed_at)));
-        // Daily series for the last 7 days (oldest first) for the per-app chart.
+        const po = todayOk.filter((o) => o.platform === p);
+        const demoPo = demoToday.filter((o) => o.platform === p);
+        const week = real.filter((o) => o.platform === p && o.status !== 'cancelled' && weekKeys.includes(dayKey(o.placed_at)));
         const series = [];
         for (const key of weekKeys) {
             const thatDay = week.filter((o) => dayKey(o.placed_at) === key);
             series.push({ day: key.slice(5), orders: thatDay.length, gross: Math.round(thatDay.reduce((s, o) => s + o.gross, 0) * 100) / 100 });
         }
-        const cancelled = orders.filter((o) => o.platform === p && o.status === 'cancelled' && Date.now() - new Date(o.placed_at) < 180 * 86400000);
+        const cancelled = real.filter((o) => o.platform === p && o.status === 'cancelled' && Date.now() - new Date(o.placed_at) < 180 * 86400000);
         cancelled.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
+        const demoCancelled = demo.filter((o) => o.platform === p && o.status === 'cancelled').length;
         byPlatform[p] = {
             orders: po.length,
             gross: Math.round(po.reduce((s, o) => s + o.gross, 0) * 100) / 100,
-            demo: po.length > 0 && po.every((o) => o.demo === true),
+            demo: demoPo.length > 0 || demoCancelled > 0,
+            demo_orders: demoPo.length,
+            demo_gross: Math.round(demoPo.reduce((s, o) => s + o.gross, 0) * 100) / 100,
             week_orders: week.length,
             week_gross: Math.round(week.reduce((s, o) => s + o.gross, 0) * 100) / 100,
             series,
             cancelled: {
                 count: cancelled.length,
                 gross: Math.round(cancelled.reduce((s, o) => s + o.gross, 0) * 100) / 100,
-                demo: cancelled.length > 0 && cancelled.every((o) => o.demo === true),
+                demo: false,
+                demo_count: demoCancelled,
                 recent: cancelled.slice(0, 5).map((o) => ({ id: o.platform_order_id, gross: o.gross, date: dayKey(o.placed_at) })),
             },
         };
     }
-    const brand = store.one('brands', (b) => b.id === brandId) || {};
+    // Net is only shown when it is explainable: computed from the commission
+    // rate the merchant entered per app. Apps without a rate are excluded
+    // and flagged (net_partial) instead of assuming a hidden 18%.
+    let net = 0, netKnownApps = 0, appsWithSales = 0;
+    for (const p of PLATFORMS) {
+        const v = byPlatform[p];
+        if (v.gross <= 0) continue;
+        appsWithSales++;
+        const rate = rates[p];
+        if (rate !== undefined && rate !== null && rate !== '') {
+            net += v.gross * (1 - Number(rate) / 100);
+            netKnownApps++;
+        }
+    }
     return {
-        commission_rates: brand.commission_rates || {},
-        today_orders: today.filter((o) => o.status !== 'cancelled').length,
-        today_gross: Math.round(today.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + o.gross, 0) * 100) / 100,
-        today_net: Math.round(today.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + o.net, 0) * 100) / 100,
+        commission_rates: rates,
+        today_orders: todayOk.length,
+        today_gross: Math.round(todayOk.reduce((s, o) => s + o.gross, 0) * 100) / 100,
+        today_net: netKnownApps ? Math.round(net * 100) / 100 : null,
+        net_partial: netKnownApps < appsWithSales,
+        net_known_apps: netKnownApps,
+        net_apps_with_sales: appsWithSales,
         today_cancelled: today.filter((o) => o.status === 'cancelled').length,
+        today_all: today.length,
+        demo_today: {
+            orders: demoToday.length,
+            gross: Math.round(demoToday.reduce((s, o) => s + o.gross, 0) * 100) / 100,
+        },
+        has_real_today: today.length > 0,
         by_platform: byPlatform,
         menu: store.find('menu_items', (m) => m.brand_id === brandId),
         offers: store.find('offers', (o) => o.brand_id === brandId),
-        demo: today.some((o) => o.demo === true),
+        demo: demo.length > 0,
     };
 }
-
 
 const isCancelled = (o) => String(o.status || '').includes('cancel');
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -120,10 +153,13 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     const nowMs = Date.now();
     const keys = [];
     for (let i = days - 1; i >= 0; i--) keys.push(dayKey(nowMs - i * 86400000));
-    const all = store.find('orders', (o) => o.brand_id === brandId && keys.includes(dayKey(o.placed_at)));
+    const inWindow = store.find('orders', (o) => o.brand_id === brandId && keys.includes(dayKey(o.placed_at)));
+    const all = inWindow.filter((o) => o.demo !== true);
+    const demoAll = inWindow.filter((o) => o.demo === true);
     const per = {};
     for (const p of PLATFORMS) {
         const po = all.filter((o) => o.platform === p);
+        const demoPo = demoAll.filter((o) => o.platform === p);
         const ok = po.filter((o) => !isCancelled(o));
         const canc = po.filter(isCancelled);
         const acc = accounts.find((a) => a.platform === p);
@@ -131,12 +167,24 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
         const hasRate = rate !== undefined && rate !== null && rate !== '';
         const gross = r2(ok.reduce((s, o) => s + o.gross, 0));
         let source = 'not_connected';
-        if (po.length) source = po.every((o) => o.demo === true) ? 'demo' : 'real';
+        if (po.length) source = 'real';
+        else if (demoPo.length) source = 'demo';
         else if (acc) source = acc.status === 'active' ? 'real_no_orders' : 'connected_not_working';
+        // Sync health: stale when an account that should be pulling has had
+        // no successful sync for over 48 hours (e.g. portal-blocked Jahez).
+        const lastOk = acc ? (acc.last_success_at || (acc.status === 'active' ? acc.last_sync_at : null)) : null;
+        const staleHours = acc && acc.status !== 'needs_setup' && acc.status !== 'invalid_credentials'
+            ? (lastOk ? Math.floor((Date.now() - new Date(lastOk).getTime()) / 3600000) : null) : null;
         const hours = Array(24).fill(0);
         for (const o of ok) hours[new Date(new Date(o.placed_at).getTime() + RIYADH_MS).getUTCHours()]++;
         per[p] = {
             source, account_status: acc ? acc.status : null, last_error: acc ? acc.last_error || null : null,
+            last_sync_at: acc ? acc.last_sync_at || null : null,
+            last_success_at: lastOk || null,
+            sync_stale: staleHours !== null && staleHours > 48,
+            sync_stale_hours: staleHours,
+            demo_orders: demoPo.filter((o) => !isCancelled(o)).length,
+            demo_gross: r2(demoPo.filter((o) => !isCancelled(o)).reduce((s2, o) => s2 + o.gross, 0)),
             orders: ok.length, cancelled: canc.length, gross,
             cancelled_gross: r2(canc.reduce((s, o) => s + o.gross, 0)),
             net: hasRate ? r2(gross * (1 - Number(rate) / 100)) : null, commission_pct: hasRate ? Number(rate) : null,
@@ -181,7 +229,7 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     for (const o of inWin) custMap.set(o.customer_hash, (custMap.get(o.customer_hash) || 0) + 1);
     let newC = 0, retC = 0, repeat = 0;
     for (const [h, n] of custMap) { if (firstSeen.get(h) >= winStart) newC++; else retC++; if (n > 1) repeat++; }
-    const realOrders = ok.filter((o) => !o.demo).length;
+    const realOrders = ok.length;
     const customers = {
         covered_orders: inWin.length, real_orders: realOrders,
         unique: custMap.size, new: newC, returning: retC, repeat_in_period: repeat,
@@ -194,10 +242,17 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     return {
         days, from: keys[0], to: keys[keys.length - 1], customers,
         totals: {
-            orders: ok.length, cancelled: all.length - ok.length, gross,
+            orders: ok.length, cancelled: all.length - ok.length, orders_all: all.length, gross,
             avg_order: ok.length ? r2(gross / ok.length) : 0,
             cancel_rate: all.length ? r2(((all.length - ok.length) / all.length) * 100) : 0,
+            net: nets.some((n) => n !== null) ? r2(nets.reduce((s2, n) => s2 + (n || 0), 0)) : null,
+            net_partial: PLATFORMS.some((p) => per[p].gross > 0 && per[p].net === null),
             net_known_apps: nets.filter((n) => n !== null).length,
+        },
+        demo_summary: {
+            orders: demoAll.filter((o) => !isCancelled(o)).length,
+            cancelled: demoAll.filter(isCancelled).length,
+            gross: r2(demoAll.filter((o) => !isCancelled(o)).reduce((s2, o) => s2 + o.gross, 0)),
         },
         by_platform: per, series, hours, weekdays: wd, by_status: byStatus,
         orders_total: list.length,
@@ -611,8 +666,14 @@ const server = http.createServer(async (req, res) => {
         const accMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts$/);
         if (accMatch && !canAccess(accMatch[1])) return send(res, 403, { error: 'forbidden' });
         if (accMatch && req.method === 'GET') {
+            const maskUser = (u) => {
+                const v = String(u || '');
+                const at = v.indexOf('@');
+                if (at > 0) return v.slice(0, 1) + '•••' + v.slice(at);
+                return v.length > 2 ? v.slice(0, 1) + '•••' + v.slice(-1) : '•••';
+            };
             const accounts = store.find('platform_accounts', (a) => a.brand_id === accMatch[1])
-                .map(({ vault_ref, ...safe }) => ({ ...safe, password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending') }));
+                .map(({ vault_ref, ...safe }) => ({ ...safe, username: maskUser(safe.username), password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending') }));
             return send(res, 200, { accounts });
         }
         const pullReqMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)\/pull-request$/);
@@ -693,27 +754,9 @@ const server = http.createServer(async (req, res) => {
             } catch (e) {
                 result = { ok: false, reason: 'portal_error' };
             }
-            // Instant reflect: when the real pull could not add orders (connector
-            // not implemented, invalid credentials, 2FA...), we still generate
-            // clearly-marked demo orders for this platform the first time
-            // credentials are saved, so the dashboard shows its shape.
-            if (pulled === 0 && store.find('orders', (o) => o.brand_id === accMatch[1] && o.platform === platform).length === 0) {
-                const started = Date.now();
-                const n = 3 + Math.floor(Math.random() * 6);
-                for (let i = 0; i < n; i++) {
-                    const gross = Math.round((30 + Math.random() * 120) * 100) / 100;
-                    const cancelled = i === n - 1 && n >= 3; // one cancelled demo order per platform
-                    store.insert('orders', {
-                        brand_id: accMatch[1], platform,
-                        platform_order_id: `${platform}-${Date.now()}-${i}`,
-                        status: cancelled ? 'cancelled' : 'completed', gross, commission_rate: 0.18,
-                        net: cancelled ? 0 : Math.round(gross * 0.82 * 100) / 100,
-                        placed_at: new Date(Date.now() - Math.random() * 43200000).toISOString(),
-                        demo: true,
-                    });
-                }
-                store.insert('sync_jobs', { brand_id: accMatch[1], platform, type: 'demo_sync', orders: n, at: new Date().toISOString(), duration_ms: Date.now() - started });
-            }
+            // No fabricated demo orders on a failed pull: invented figures
+            // mixed into totals destroyed trust in every number. The app
+            // card shows its real state (needs_setup / error) instead.
             const status = result.ok ? 'active'
                 : result.reason === 'invalid_credentials' ? 'invalid_credentials'
                 : result.reason === 'needs_2fa' ? 'needs_2fa'
