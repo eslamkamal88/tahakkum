@@ -80,44 +80,60 @@ export function previousWeekRange(now = new Date()) {
 }
 
 export function weekSummary(store, brandId, range) {
-    const orders = store.find('orders', (o) => {
+    // Demo orders are excluded from every total and reported separately;
+    // net uses only the commission rate the merchant entered (no assumed %).
+    const brand = store.one('brands', (b) => b.id === brandId) || {};
+    const rates = brand.commission_rates || {};
+    const inWeek = store.find('orders', (o) => {
         if (o.brand_id !== brandId) return false;
         const d = day(o.placed_at);
         return d >= range.start && d <= range.end;
     });
+    const orders = inWeek.filter((o) => o.demo !== true);
+    const demoOrders = inWeek.filter((o) => o.demo === true);
     const byPlatform = {};
     for (const o of orders) {
         const p = o.platform;
-        if (!byPlatform[p]) byPlatform[p] = { orders: 0, gross: 0, net: 0, cancelled: 0, cancelled_gross: 0, demo: true };
+        if (!byPlatform[p]) byPlatform[p] = { orders: 0, gross: 0, net: null, commission_pct: null, cancelled: 0, cancelled_gross: 0, demo: false };
         const slot = byPlatform[p];
-        if (o.demo !== true) slot.demo = false;
         if (o.status === 'cancelled') {
             slot.cancelled += 1;
             slot.cancelled_gross += o.gross || 0;
         } else {
             slot.orders += 1;
             slot.gross += o.gross || 0;
-            slot.net += o.net ?? (o.gross || 0) * 0.82;
         }
     }
-    for (const slot of Object.values(byPlatform)) {
+    for (const [p, slot] of Object.entries(byPlatform)) {
         slot.gross = Math.round(slot.gross * 100) / 100;
-        slot.net = Math.round(slot.net * 100) / 100;
         slot.cancelled_gross = Math.round(slot.cancelled_gross * 100) / 100;
+        const rate = rates[p];
+        if (rate !== undefined && rate !== null && rate !== '') {
+            slot.commission_pct = Number(rate);
+            slot.net = Math.round(slot.gross * (1 - Number(rate) / 100) * 100) / 100;
+        }
     }
+    const ok = orders.filter((o) => o.status !== 'cancelled');
+    const nets = Object.values(byPlatform).map((x) => x.net);
     const totals = {
-        orders: orders.filter((o) => o.status !== 'cancelled').length,
-        gross: Math.round(orders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + (o.gross || 0), 0) * 100) / 100,
-        net: Math.round(orders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + (o.net ?? (o.gross || 0) * 0.82), 0) * 100) / 100,
+        orders: ok.length,
+        orders_all: orders.length,
+        gross: Math.round(ok.reduce((s, o) => s + (o.gross || 0), 0) * 100) / 100,
+        net: nets.some((n) => n !== null) ? Math.round(nets.reduce((s, n) => s + (n || 0), 0) * 100) / 100 : null,
+        net_partial: Object.values(byPlatform).some((x) => x.gross > 0 && x.net === null),
         cancelled: orders.filter((o) => o.status === 'cancelled').length,
         cancelled_gross: Math.round(orders.filter((o) => o.status === 'cancelled').reduce((s, o) => s + (o.gross || 0), 0) * 100) / 100,
+    };
+    const demo = {
+        orders: demoOrders.filter((o) => o.status !== 'cancelled').length,
+        gross: Math.round(demoOrders.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + (o.gross || 0), 0) * 100) / 100,
     };
     const cancelledRecent = orders
         .filter((o) => o.status === 'cancelled')
         .sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)))
         .slice(0, 10)
         .map((o) => ({ id: o.platform_order_id, platform: o.platform, gross: o.gross, date: day(o.placed_at) }));
-    return { range, by_platform: byPlatform, totals, cancelled_recent: cancelledRecent };
+    return { range, by_platform: byPlatform, totals, demo, cancelled_recent: cancelledRecent };
 }
 
 async function buildPdf(brand, summary) {
@@ -220,7 +236,7 @@ async function buildPdf(brand, summary) {
                 { text: name, w: COLS[0].w, ar: true },
                 { text: s.orders, w: COLS[1].w },
                 { text: fmt(s.gross), w: COLS[2].w },
-                { text: fmt(s.net), w: COLS[3].w },
+                { text: s.net === null ? '-' : fmt(s.net), w: COLS[3].w },
                 { text: `${s.cancelled} (${fmt(s.cancelled_gross)})`, w: COLS[4].w },
             ], y, { size: 10 });
             y += 22;
@@ -232,10 +248,18 @@ async function buildPdf(brand, summary) {
             { text: 'الإجمالي', w: COLS[0].w, ar: true },
             { text: t.orders, w: COLS[1].w },
             { text: fmt(t.gross), w: COLS[2].w },
-            { text: fmt(t.net), w: COLS[3].w },
+            { text: t.net === null ? '-' : fmt(t.net), w: COLS[3].w },
             { text: `${t.cancelled} (${fmt(t.cancelled_gross)})`, w: COLS[4].w },
         ], y, { size: 10, color: '#06302b' });
         doc.y = y + 30;
+        if (summary.demo && summary.demo.orders) {
+            line(`ملاحظة: توجد ${summary.demo.orders} طلبات تجريبية بقيمة ${fmt(summary.demo.gross)} ر.س غير محسوبة في الإجماليات أعلاه.`, { size: 9, color: '#8a5f10' });
+        }
+        if (t.net === null) {
+            line('الصافي غير محسوب: لم تُدخل نسبة التطبيق بعد في لوحة تحكم.', { size: 9, color: '#666666' });
+        } else if (t.net_partial) {
+            line('الصافي جزئي: محسوب فقط للتطبيقات التي أُدخلت نسبتها.', { size: 9, color: '#666666' });
+        }
 
         if (summary.cancelled_recent.length) {
             doc.moveDown(0.6);
