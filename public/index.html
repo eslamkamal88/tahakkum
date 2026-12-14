@@ -331,7 +331,7 @@ async function selectBrand(id) {
     $('netNote').textContent = d.today_net === null
         ? (d.today_gross > 0 ? 'الصافي غير محسوب: أدخل نسبة كل تطبيق في بطاقته بالأسفل ليظهر الصافي. لا نفترض نسبة من عندنا.' : 'الصافي يظهر بعد أول مبيعات حقيقية وإدخال نسبة التطبيق.')
         : (d.net_partial ? `الصافي جزئي: محسوب فقط لـ${d.net_known_apps} من ${d.net_apps_with_sales} تطبيقات لها مبيعات اليوم، لأن باقي التطبيقات لم تُدخل نسبتها بعد.` : 'الصافي محسوب من النسب المدخلة لكل تطبيق له مبيعات اليوم.')
-        + (d.today_cancelled ? ` · ملغي اليوم: ${d.today_cancelled} (غير محسوب في المبيعات).` : '');
+        + (d.today_all ? ` · ملغي اليوم: ${d.today_cancelled} من ${d.today_all} (${d.today_cancel_rate ?? 0}%) بقيمة ${(d.today_cancelled_gross || 0).toLocaleString('en-US')} ر.س، غير محسوب في المبيعات.` : ' · لا طلبات حقيقية اليوم بعد.');
     const accounts = (await api(`/api/brands/${id}/platform-accounts`)).accounts;
     renderAppSections(d, accounts);
     loadAnalytics();
@@ -501,6 +501,7 @@ function renderAppSections(d, accounts) {
                 <div><input class="rate" type="number" min="0" max="100" step="0.1" placeholder="%" value="${has ? r : ''}" data-p="${p}" onchange="saveRate(this)">النسبة %</div>
                 <div><b>${after === null ? '-' : after.toLocaleString('en-US', { maximumFractionDigits: 2 })}</b>بعد النسبة</div>
             </div>
+            <div class="mut">ملغي اليوم: ${v.today_cancelled || 0} من ${v.today_all || 0} (${v.today_cancel_rate ?? 0}%)${v.today_cancelled ? ` بقيمة ${(v.today_cancelled_gross || 0).toLocaleString('en-US')} ر.س` : ''}، غير محسوب في مبيعات اليوم.</div>
             <div class="subh">مبيعات آخر 7 أيام: <b>${(v.week_gross || 0).toLocaleString('en-US')}</b> ر.س (${v.week_orders || 0} طلب)</div>
             ${miniChart(v.series || [])}
             <div class="subh">الطلبات الملغاة (آخر 6 شهور)${v.cancelled && v.cancelled.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</div>

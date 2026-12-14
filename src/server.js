@@ -60,6 +60,10 @@ async function readBody(req) {
 // Saudi time (UTC+3, no DST): all "today" / daily buckets use the Riyadh calendar day.
 const RIYADH_MS = 3 * 3600000;
 const dayKey = (t) => new Date(new Date(t).getTime() + RIYADH_MS).toISOString().slice(0, 10);
+// Single cancelled definition everywhere (dashboard + analytics): platforms
+// spell it both 'cancelled' and 'canceled'; exact-match checks counted the
+// latter as completed sales.
+const isCancelled = (o) => String(o.status || '').includes('cancel');
 
 function brandDashboard(brandId) {
     // Data-trust rule: demo orders NEVER enter headline totals. They are
@@ -74,24 +78,32 @@ function brandDashboard(brandId) {
     const weekKeys = [];
     for (let i = 6; i >= 0; i--) weekKeys.push(dayKey(nowMs - i * 86400000));
     const today = real.filter((o) => dayKey(o.placed_at) === todayKey);
-    const todayOk = today.filter((o) => o.status !== 'cancelled');
-    const demoToday = demo.filter((o) => dayKey(o.placed_at) === todayKey && o.status !== 'cancelled');
+    const todayOk = today.filter((o) => !isCancelled(o));
+    const todayCanc = today.filter(isCancelled);
+    const demoToday = demo.filter((o) => dayKey(o.placed_at) === todayKey && !isCancelled(o));
     const byPlatform = {};
     for (const p of PLATFORMS) {
         const po = todayOk.filter((o) => o.platform === p);
+        const poCanc = todayCanc.filter((o) => o.platform === p);
         const demoPo = demoToday.filter((o) => o.platform === p);
-        const week = real.filter((o) => o.platform === p && o.status !== 'cancelled' && weekKeys.includes(dayKey(o.placed_at)));
+        const week = real.filter((o) => o.platform === p && !isCancelled(o) && weekKeys.includes(dayKey(o.placed_at)));
         const series = [];
         for (const key of weekKeys) {
             const thatDay = week.filter((o) => dayKey(o.placed_at) === key);
             series.push({ day: key.slice(5), orders: thatDay.length, gross: Math.round(thatDay.reduce((s, o) => s + o.gross, 0) * 100) / 100 });
         }
-        const cancelled = real.filter((o) => o.platform === p && o.status === 'cancelled' && Date.now() - new Date(o.placed_at) < 180 * 86400000);
+        const cancelled = real.filter((o) => o.platform === p && isCancelled(o) && Date.now() - new Date(o.placed_at) < 180 * 86400000);
         cancelled.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
-        const demoCancelled = demo.filter((o) => o.platform === p && o.status === 'cancelled').length;
+        const demoCancelled = demo.filter((o) => o.platform === p && isCancelled(o)).length;
         byPlatform[p] = {
             orders: po.length,
             gross: Math.round(po.reduce((s, o) => s + o.gross, 0) * 100) / 100,
+            // Today's cancellations per app (real only), so a bad day is
+            // visible immediately instead of only in the 7-day analytics.
+            today_cancelled: poCanc.length,
+            today_all: po.length + poCanc.length,
+            today_cancel_rate: (po.length + poCanc.length) ? Math.round((poCanc.length / (po.length + poCanc.length)) * 10000) / 100 : 0,
+            today_cancelled_gross: Math.round(poCanc.reduce((s, o) => s + o.gross, 0) * 100) / 100,
             demo: demoPo.length > 0 || demoCancelled > 0,
             demo_orders: demoPo.length,
             demo_gross: Math.round(demoPo.reduce((s, o) => s + o.gross, 0) * 100) / 100,
@@ -129,8 +141,10 @@ function brandDashboard(brandId) {
         net_partial: netKnownApps < appsWithSales,
         net_known_apps: netKnownApps,
         net_apps_with_sales: appsWithSales,
-        today_cancelled: today.filter((o) => o.status === 'cancelled').length,
+        today_cancelled: todayCanc.length,
         today_all: today.length,
+        today_cancel_rate: today.length ? Math.round((todayCanc.length / today.length) * 10000) / 100 : 0,
+        today_cancelled_gross: Math.round(todayCanc.reduce((s, o) => s + o.gross, 0) * 100) / 100,
         demo_today: {
             orders: demoToday.length,
             gross: Math.round(demoToday.reduce((s, o) => s + o.gross, 0) * 100) / 100,
@@ -143,7 +157,6 @@ function brandDashboard(brandId) {
     };
 }
 
-const isCancelled = (o) => String(o.status || '').includes('cancel');
 const r2 = (n) => Math.round(n * 100) / 100;
 // All-apps analytics for the dashboard / sales / operations / orders sections.
 function brandAnalytics(brandId, days, platformFilter, statusFilter) {
