@@ -993,8 +993,19 @@ const server = http.createServer(async (req, res) => {
                 return v.length > 2 ? v.slice(0, 1) + '•••' + v.slice(-1) : '•••';
             };
             const accounts = store.find('platform_accounts', (a) => a.brand_id === accMatch[1])
-                .map(({ vault_ref, ...safe }) => ({ ...safe, username: maskUser(safe.username), password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending') }));
+                .map(({ vault_ref, ...safe }) => ({ ...safe, username: maskUser(safe.username), password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending'), connector_supported: ['toyou','hungerstation','jahez'].includes(safe.platform) }));
             return send(res, 200, { accounts });
+        }
+        const unlinkMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)$/);
+        if (unlinkMatch && req.method === 'DELETE') {
+            if (!canAccess(unlinkMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const acc = store.one('platform_accounts', (a) => a.id === unlinkMatch[2] && a.brand_id === unlinkMatch[1]);
+            if (!acc) return send(res, 404, { error: 'not_found' });
+            store.remove('platform_accounts', (a) => a.id === acc.id);
+            store.remove('pull_requests', (r) => r.account_id === acc.id && r.status === 'pending');
+            store.insert('audit_log', { actor: user.email, action: 'credential_unlinked', platform: acc.platform, account_id: acc.id });
+            await store.flush();
+            return send(res, 200, { ok: true });
         }
         const pullReqMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)\/pull-request$/);
         if (pullReqMatch && req.method === 'POST') {
@@ -1037,10 +1048,21 @@ const server = http.createServer(async (req, res) => {
         if (accMatch && req.method === 'POST') {
             const { platform, username, password } = await readBody(req);
             if (!PLATFORMS.includes(platform) || !username || !password) return send(res, 400, { error: 'bad_request', platforms: PLATFORMS });
-            const acc = store.insert('platform_accounts', {
-                brand_id: accMatch[1], platform, username: String(username),
-                vault_ref: encryptSecret(password), status: 'pending', consecutive_failures: 0,
-            });
+            // One linked account per brand+platform: re-posting updates the
+            // stored credentials (encrypted) instead of duplicating.
+            let acc = store.one('platform_accounts', (a) => a.brand_id === accMatch[1] && a.platform === platform);
+            if (acc) {
+                store.update('platform_accounts', acc.id, {
+                    username: String(username), vault_ref: encryptSecret(password),
+                    status: 'pending', consecutive_failures: 0, last_error: null,
+                });
+                acc = store.one('platform_accounts', (a) => a.id === acc.id);
+            } else {
+                acc = store.insert('platform_accounts', {
+                    brand_id: accMatch[1], platform, username: String(username),
+                    vault_ref: encryptSecret(password), status: 'pending', consecutive_failures: 0,
+                });
+            }
             store.insert('audit_log', { actor: user.email, action: 'credential_stored', platform, account_id: acc.id });
             // Real pull first: try the platform connector (portal login with the
             // merchant's own credentials). On success, store the real orders.
@@ -1084,7 +1106,7 @@ const server = http.createServer(async (req, res) => {
             store.update('platform_accounts', acc.id, { status, last_error: result.ok ? null : result.reason, last_sync_at: new Date().toISOString(), last_rows: pulled });
             await store.flush();
             const { vault_ref, ...safe } = store.one('platform_accounts', (a) => a.id === acc.id);
-            return send(res, 200, { account: safe, verify: result });
+            return send(res, 200, { account: { ...safe, username: undefined, connector_supported: ['toyou','hungerstation','jahez'].includes(platform) }, verify: result });
         }
 
         if (url.pathname === '/api/admin/sync-jobs' && user.role === 'owner') {
