@@ -28,11 +28,55 @@ for (const b of store.find('brands', (x) => x.name_ar === 'اختبار تويو
 }
 // Clients & licensing migration (2026-12-14): every merchant login is a
 // tenant with one license. Existing merchants are grandfathered as active
-// with no expiry so nobody loses access; the owner's brands/data are
-// untouched. Orphan legacy brands (no tenant) belong to the owner.
+// with no expiry so nobody loses access.
+// Owner-admin-only migration (2026-12-14, owner's explicit request): the
+// owner page is client/license administration only and shows no brands.
+// Legacy brands that belonged to the owner (or had no tenant) are preserved
+// exactly as-is — orders, platform links and commission rates untouched —
+// under an internal archive client. The owner reaches that data later from
+// Clients & licenses by resetting the archive client's password and signing
+// in with it; the archive cannot be suspended, expired or deleted.
 {
     const owner = store.one('users', (u) => u.role === 'owner');
-    if (owner) for (const b of store.data.brands) if (!b.tenant_id) store.update('brands', b.id, { tenant_id: owner.id });
+    const legacyBrands = owner
+        ? store.find('brands', (b) => !b.tenant_id || b.tenant_id === owner.id)
+        : [];
+    let archive = store.one('users', (u) => u.internal_archive === true);
+    if (!archive && legacyBrands.length) {
+        const email = store.one('users', (u) => u.email === 'archive@tahakkum.internal')
+            ? `archive-${randomToken().slice(0, 8).toLowerCase()}@tahakkum.internal`
+            : 'archive@tahakkum.internal';
+        archive = store.insert('users', {
+            email, password_hash: hashPassword(randomToken() + randomToken()),
+            role: 'merchant', name: 'بيانات محفوظة', internal_archive: true,
+        });
+    }
+    if (archive) {
+        const moved = [];
+        for (const b of legacyBrands) {
+            store.update('brands', b.id, { tenant_id: archive.id });
+            moved.push(b.id);
+        }
+        const archiveBrandCount = store.find('brands', (b) => b.tenant_id === archive.id).length;
+        const lic = store.one('licenses', (l) => l.tenant_id === archive.id);
+        if (!lic) {
+            store.insert('licenses', {
+                tenant_id: archive.id, restaurant_name: 'بيانات محفوظة', contact_name: 'بيانات محفوظة',
+                status: 'active', starts_at: new Date().toISOString(), expires_at: null,
+                max_brands: Math.max(1, archiveBrandCount),
+                notes: 'حساب داخلي لحفظ براندات المالك السابقة وبياناتها',
+                terms_accepted_at: new Date().toISOString(),
+            });
+        } else {
+            store.update('licenses', lic.id, {
+                status: 'active', expires_at: null,
+                max_brands: Math.max(lic.max_brands || 1, archiveBrandCount, 1),
+            });
+        }
+        if (moved.length) {
+            store.insert('audit_log', { actor: 'system', action: 'owner_brands_archived', brand_ids: moved, archive_tenant_id: archive.id });
+        }
+    }
     for (const m of store.find('users', (u) => u.role === 'merchant')) {
         if (!store.one('licenses', (l) => l.tenant_id === m.id)) {
             store.insert('licenses', {
@@ -624,6 +668,7 @@ const server = http.createServer(async (req, res) => {
             const lic = licenseFor(user);
             return send(res, 200, {
                 email: user.email, role: user.role, name: user.name,
+                internal_archive: user.internal_archive === true,
                 license: publicLicense(lic),
                 terms_required: user.role === 'merchant' && !(lic && lic.terms_accepted_at),
             });
@@ -640,6 +685,8 @@ const server = http.createServer(async (req, res) => {
         }
 
         if (url.pathname === '/api/brands' && req.method === 'GET') {
+            // Owner is admin-only: no brands on the owner page/API.
+            if (user.role === 'owner') return send(res, 200, { brands: [] });
             const brands = store.find('brands', (b) => b.tenant_id === user.id);
             return send(res, 200, { brands });
         }
@@ -681,7 +728,7 @@ const server = http.createServer(async (req, res) => {
         // Owner-only: list clients with license state and their brands.
         if (url.pathname === '/api/admin/merchants' && req.method === 'GET' && user.role === 'owner') {
             const merchants = store.find('users', (u) => u.role === 'merchant').map((m) => ({
-                id: m.id, email: m.email, name: m.name || '',
+                id: m.id, email: m.email, name: m.name || '', internal_archive: m.internal_archive === true,
                 license: publicLicense(licenseFor(m)),
                 brands: store.find('brands', (b) => b.tenant_id === m.id).map((b) => ({ id: b.id, name_ar: b.name_ar, name_en: b.name_en })),
             }));
@@ -696,6 +743,10 @@ const server = http.createServer(async (req, res) => {
             let lic = licenseFor(merchant);
             if (!lic) lic = store.insert('licenses', { tenant_id: merchant.id, restaurant_name: merchant.name || '', contact_name: merchant.name || '', status: 'active', starts_at: new Date().toISOString(), expires_at: null, max_brands: 1, notes: '', terms_accepted_at: null });
             const body = await readBody(req);
+            if (merchant.internal_archive === true &&
+                (body.action === 'suspend' || (body.expires_at !== undefined && body.expires_at))) {
+                return send(res, 403, { error: 'internal_archive_protected' });
+            }
             const patch = {};
             if (body.action === 'suspend') patch.status = 'suspended';
             else if (body.action === 'activate') patch.status = 'active';
@@ -739,6 +790,7 @@ const server = http.createServer(async (req, res) => {
         if (delMerchMatch && req.method === 'DELETE' && user.role === 'owner') {
             const merchant = store.one('users', (u) => u.id === delMerchMatch[1] && u.role === 'merchant');
             if (!merchant) return send(res, 404, { error: 'not_found' });
+            if (merchant.internal_archive === true) return send(res, 403, { error: 'internal_archive_protected' });
             const brands = store.find('brands', (b) => b.tenant_id === merchant.id);
             const brandIds = new Set(brands.map((b) => b.id));
             const count = (col) => store.find(col, (x) => brandIds.has(x.brand_id)).length;
@@ -761,8 +813,10 @@ const server = http.createServer(async (req, res) => {
             return send(res, 200, { ok: true, removed });
         }
 
-        // Self-service: any signed-in user adds a brand to their own account.
+        // Self-service: a client adds a brand to their own account. The
+        // owner is admin-only and owns no brands.
         if (url.pathname === '/api/brands' && req.method === 'POST') {
+            if (user.role === 'owner') return send(res, 403, { error: 'owner_admin_only' });
             const { name_ar, name_en } = await readBody(req);
             if (!name_ar && !name_en) return send(res, 400, { error: 'name_required' });
             if (user.role === 'merchant') {
@@ -783,7 +837,7 @@ const server = http.createServer(async (req, res) => {
 
         const canAccess = (brandId) => {
             const b = store.one('brands', (x) => x.id === brandId);
-            return b && (user.role === 'owner' || b.tenant_id === user.id) ? b : null;
+            return b && b.tenant_id === user.id ? b : null;
         };
 
         const renameMatch = url.pathname.match(/^\/api\/brands\/([^/]+)$/);
