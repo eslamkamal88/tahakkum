@@ -727,11 +727,18 @@ const server = http.createServer(async (req, res) => {
 
         // Owner-only: list clients with license state and their brands.
         if (url.pathname === '/api/admin/merchants' && req.method === 'GET' && user.role === 'owner') {
-            const merchants = store.find('users', (u) => u.role === 'merchant').map((m) => ({
-                id: m.id, email: m.email, name: m.name || '', internal_archive: m.internal_archive === true,
-                license: publicLicense(licenseFor(m)),
-                brands: store.find('brands', (b) => b.tenant_id === m.id).map((b) => ({ id: b.id, name_ar: b.name_ar, name_en: b.name_en })),
-            }));
+            const merchants = store.find('users', (u) => u.role === 'merchant').map((m) => {
+                const brands = store.find('brands', (b) => b.tenant_id === m.id);
+                const archive = m.internal_archive === true;
+                return {
+                    id: m.id, email: m.email, name: m.name || '', internal_archive: archive,
+                    license: publicLicense(licenseFor(m)),
+                    // The owner's buyers list must never expose legacy archive
+                    // brand names; only a count is returned for that account.
+                    brands: archive ? [] : brands.map((b) => ({ id: b.id, name_ar: b.name_ar, name_en: b.name_en })),
+                    brand_count: brands.length,
+                };
+            });
             return send(res, 200, { merchants });
         }
 

@@ -199,6 +199,11 @@ select{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:11px
       <div class="demonote hidden" id="clResult" style="margin-top:12px"></div>
       <div class="err hidden" id="clErr"></div>
     </div>
+    <details class="card" id="archiveBox" style="margin-top:12px">
+      <summary style="cursor:pointer">بيانات محفوظة</summary>
+      <div class="mut" style="margin:10px 0">بيانات سابقة محفوظة ولا تظهر في قائمة المشترين. للوصول لها عند الحاجة فقط، أعد تعيين كلمة مرور حسابها ثم سجّل الدخول به.</div>
+      <div id="archiveActions"></div>
+    </details>
     </section>
     <div class="demonote hidden" id="demoNote"></div>
     <div id="alerts"></div>
@@ -850,7 +855,7 @@ function renderClients() {
     if (!box) return;
     const q = ($('clientSearch')?.value || '').trim().toLowerCase();
     const buyers = allClients.filter((m) => !m.internal_archive);
-    const archive = allClients.filter((m) => m.internal_archive);
+    const archive = allClients.find((m) => m.internal_archive);
     const matches = (m) => {
         if (!q) return true;
         const lic = m.license || {};
@@ -859,17 +864,10 @@ function renderClients() {
         return hay.includes(q);
     };
     const visibleBuyers = buyers.filter(matches);
-    const visibleArchive = archive.filter(matches);
-    if (!buyers.length && !visibleArchive.length) {
-        box.innerHTML = '<div class="mut">لا توجد مطاعم اشترت التطبيق بعد. أنشئ أول عميل من نموذج إنشاء عميل جديد بالأسفل.</div>';
-        applyLang(); return;
-    }
     const row = (m) => {
         const lic = m.license || {};
-        const title = m.internal_archive ? 'بيانات محفوظة (حساب داخلي)' : (lic.restaurant_name || m.name || m.email);
-        const actions = m.internal_archive
-            ? `<button class="small ghost" data-lic="reset" data-id="${m.id}">كلمة مرور جديدة</button>`
-            : `${lic.state === 'suspended'
+        const title = lic.restaurant_name || m.name || m.email;
+        const actions = `${lic.state === 'suspended'
                 ? `<button class="small onb" data-lic="activate" data-id="${m.id}">إعادة تفعيل</button>`
                 : `<button class="small off" data-lic="suspend" data-id="${m.id}">إيقاف</button>`}
               <button class="small" data-lic="renew" data-id="${m.id}">تجديد سنة</button>
@@ -879,14 +877,19 @@ function renderClients() {
           <div class="row" style="border:0;padding:0"><b>${escHtml(title)}</b><span class="status lic-${escHtml(lic.state || 'active')}">${licStateAr(lic.state)}</span></div>
           <div class="mut">المسؤول: ${escHtml(lic.contact_name || m.name || '-')} · الدخول: ${escHtml(m.email)}</div>
           <div class="mut">حالة الترخيص: ${licStateAr(lic.state)} · ينتهي: ${fmtDate(lic.expires_at)} · البراندات: ${(m.brands || []).map((b) => escHtml(b.name_ar)).join('، ') || '-'} (${(m.brands || []).length}/${lic.max_brands || 1})${lic.notes ? ' · ملاحظات: ' + escHtml(lic.notes) : ''}</div>
-          ${m.internal_archive ? '<div class="mut">برانداتك السابقة وبياناتها محفوظة هنا. للوصول لها: اضغط «كلمة مرور جديدة» ثم سجّل الدخول ببريد هذا الحساب وكلمة المرور الجديدة.</div>' : ''}
           <div class="acts">${actions}</div></div>`;
     };
-    box.innerHTML =
-        (visibleBuyers.length ? visibleBuyers.map(row).join('')
-            : '<div class="mut">لا توجد مطاعم مطابقة لبحثك.</div>')
-        + visibleArchive.map(row).join('');
-    box.querySelectorAll('[data-lic]').forEach((btn) => btn.onclick = async () => {
+    box.innerHTML = visibleBuyers.length ? visibleBuyers.map(row).join('')
+        : `<div class="mut">${buyers.length ? 'لا توجد مطاعم مطابقة لبحثك.' : 'لا توجد مطاعم اشترت التطبيق بعد. أنشئ أول عميل من نموذج إنشاء عميل جديد بالأسفل.'}</div>`;
+    const archiveBox = $('archiveBox');
+    const archiveActions = $('archiveActions');
+    if (archiveBox) archiveBox.classList.toggle('hidden', !archive);
+    if (archiveActions) {
+        archiveActions.innerHTML = archive
+            ? `<button class="small ghost" data-lic="reset" data-id="${archive.id}">كلمة مرور جديدة لحساب البيانات المحفوظة</button>`
+            : '';
+    }
+    document.querySelectorAll('#clientList [data-lic], #archiveActions [data-lic]').forEach((btn) => btn.onclick = async () => {
         const id = btn.dataset.id, act = btn.dataset.lic;
         if (act === 'delete' && !confirm(lang === 'en' ? 'Delete this client and all their data?' : 'حذف العميل وكل بياناته نهائيًا؟')) return;
         if (act === 'suspend' && !confirm(lang === 'en' ? 'Suspend this client license?' : 'إيقاف ترخيص هذا العميل؟')) return;
@@ -1001,7 +1004,7 @@ const I18N = [
 ['ابحث باسم المطعم أو البراند أو المسؤول...','Search by restaurant, brand or contact...'],
 ['لا توجد مطاعم اشترت التطبيق بعد. أنشئ أول عميل من نموذج إنشاء عميل جديد بالأسفل.','No restaurants have bought the app yet. Create the first client with the form below.'],
 ['لا توجد مطاعم مطابقة لبحثك.','No restaurants match your search.'],['حالة الترخيص:','License status:'],
-['بيانات محفوظة (حساب داخلي)','Saved data (internal account)'],
+['بيانات محفوظة','Saved data'],['بيانات سابقة محفوظة ولا تظهر في قائمة المشترين. للوصول لها عند الحاجة فقط، أعد تعيين كلمة مرور حسابها ثم سجّل الدخول به.','Earlier data is saved and does not appear in the buyers list. To access it only when needed, reset its account password, then sign in with it.'],['كلمة مرور جديدة لحساب البيانات المحفوظة','New password for the saved-data account'],
 ['برانداتك السابقة وبياناتها محفوظة هنا. للوصول لها: اضغط «كلمة مرور جديدة» ثم سجّل الدخول ببريد هذا الحساب وكلمة المرور الجديدة.','Your previous brands and their data are saved here. To access them, tap “New password”, then sign in with this account email and the new password.'],
 ['المسؤول:','Contact:'],['الدخول:','Login:'],['ينتهي:','Expires:'],['البراندات:','Brands:'],['ملاحظات:','Notes:'],
 ['إعادة تفعيل','Reactivate'],['إيقاف','Suspend'],['تجديد سنة','Renew 1 year'],['كلمة مرور جديدة','New password'],['حذف العميل','Delete client'],
