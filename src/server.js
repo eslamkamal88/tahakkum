@@ -19,6 +19,14 @@ const PUBLIC_DIR = new URL('../public', import.meta.url).pathname;
 const store = new Store(DATA_DIR);
 await store.init();
 await seed(store, { quiet: true });
+// One-time rename requested by the owner (2026-12-14): the Toyou test brand
+// is the Italian Oven restaurant. Exact-name match only; no orders, rates or
+// accounts are touched, and it is a no-op once renamed.
+for (const b of store.find('brands', (x) => x.name_ar === 'اختبار تويو الجديد')) {
+    store.update('brands', b.id, { name_ar: 'مطعم الفرن الإيطالي', name_en: 'Italian Oven Restaurant' });
+    store.insert('audit_log', { actor: 'system', action: 'brand_renamed', brand_id: b.id, to: 'مطعم الفرن الإيطالي' });
+}
+await store.flush();
 const scheduler = startScheduler(store);
 const passwordChanges = new Set();
 
@@ -159,7 +167,7 @@ function brandDashboard(brandId) {
 
 const r2 = (n) => Math.round(n * 100) / 100;
 // All-apps analytics for the dashboard / sales / operations / orders sections.
-function brandAnalytics(brandId, days, platformFilter, statusFilter) {
+function brandAnalytics(brandId, days, platformFilter, statusFilter, search) {
     const brand = store.one('brands', (b) => b.id === brandId) || {};
     const rates = brand.commission_rates || {};
     const accounts = store.find('platform_accounts', (a) => a.brand_id === brandId);
@@ -216,6 +224,21 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     });
     const ok = all.filter((o) => !isCancelled(o));
     const gross = r2(ok.reduce((s, o) => s + o.gross, 0));
+    // Previous equal-length period, for at-a-glance comparison.
+    const prevKeys = [];
+    for (let i = days * 2 - 1; i >= days; i--) prevKeys.push(dayKey(nowMs - i * 86400000));
+    const prev = store.find('orders', (o) => o.brand_id === brandId && o.demo !== true && prevKeys.includes(dayKey(o.placed_at)));
+    const prevOk = prev.filter((o) => !isCancelled(o));
+    const prevGross = r2(prevOk.reduce((s2, o) => s2 + o.gross, 0));
+    const pctChange = (cur, old) => old > 0 ? r2(((cur - old) / old) * 100) : null;
+    const previous = {
+        from: prevKeys[0], to: prevKeys[prevKeys.length - 1],
+        orders: prevOk.length, gross: prevGross,
+        cancelled: prev.length - prevOk.length,
+        cancel_rate: prev.length ? r2(((prev.length - prevOk.length) / prev.length) * 100) : 0,
+        orders_change_pct: pctChange(ok.length, prevOk.length),
+        gross_change_pct: pctChange(gross, prevGross),
+    };
     const nets = PLATFORMS.map((p) => per[p].net);
     const wd = Array(7).fill(0);
     for (const o of ok) wd[new Date(new Date(o.placed_at).getTime() + RIYADH_MS).getUTCDay()]++;
@@ -227,6 +250,7 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
     if (platformFilter) list = list.filter((o) => o.platform === platformFilter);
     if (statusFilter === 'cancelled') list = list.filter(isCancelled);
     else if (statusFilter === 'completed') list = list.filter((o) => !isCancelled(o));
+    if (search) { const q = String(search).toLowerCase(); list = list.filter((o) => String(o.platform_order_id || '').toLowerCase().includes(q) || String(o.platform || '').includes(q)); }
     list.sort((a, b) => String(b.placed_at).localeCompare(String(a.placed_at)));
     // Customers: anonymous counts only (hashed ids). New = first order we hold for this brand falls in the window.
     const brandOrders = store.find('orders', (o) => o.brand_id === brandId && !isCancelled(o));
@@ -253,7 +277,7 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
         })),
     };
     return {
-        days, from: keys[0], to: keys[keys.length - 1], customers,
+        days, from: keys[0], to: keys[keys.length - 1], customers, previous,
         totals: {
             orders: ok.length, cancelled: all.length - ok.length, orders_all: all.length, gross,
             avg_order: ok.length ? r2(gross / ok.length) : 0,
@@ -273,6 +297,47 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter) {
         sections: {
             dashboard: 'ready', sales: 'ready', operations: 'ready', orders: 'ready',
             customers: inWin.length ? 'ready' : 'unavailable', rewards: 'unavailable',
+        },
+    };
+}
+
+// Invoices: one statement per delivery app plus a combined statement, for a
+// selectable Riyadh-calendar period. Real orders only; commission/net come
+// from the rate the merchant entered (null when no rate, never assumed).
+function brandInvoices(brandId, fromKey, toKey) {
+    const brand = store.one('brands', (b) => b.id === brandId) || {};
+    const rates = brand.commission_rates || {};
+    const orders = store.find('orders', (o) => o.brand_id === brandId && o.demo !== true)
+        .filter((o) => { const k = dayKey(o.placed_at); return k >= fromKey && k <= toKey; });
+    const platforms = PLATFORMS.map((p) => {
+        const po = orders.filter((o) => o.platform === p);
+        const ok = po.filter((o) => !isCancelled(o));
+        const canc = po.filter(isCancelled);
+        const gross = r2(ok.reduce((s2, o) => s2 + o.gross, 0));
+        const rate = rates[p];
+        const hasRate = rate !== undefined && rate !== null && rate !== '';
+        const commission = hasRate ? r2(gross * Number(rate) / 100) : null;
+        return {
+            platform: p, orders: ok.length, gross,
+            commission_pct: hasRate ? Number(rate) : null,
+            commission_amount: commission,
+            net: hasRate ? r2(gross - commission) : null,
+            cancelled: canc.length, cancelled_gross: r2(canc.reduce((s2, o) => s2 + o.gross, 0)),
+        };
+    });
+    const withSales = platforms.filter((x) => x.gross > 0);
+    const known = withSales.filter((x) => x.net !== null);
+    return {
+        brand: { id: brand.id, name_ar: brand.name_ar, name_en: brand.name_en || '' },
+        from: fromKey, to: toKey, platforms,
+        totals: {
+            orders: platforms.reduce((s2, x) => s2 + x.orders, 0),
+            gross: r2(platforms.reduce((s2, x) => s2 + x.gross, 0)),
+            commission_amount: known.length ? r2(known.reduce((s2, x) => s2 + x.commission_amount, 0)) : null,
+            net: known.length ? r2(known.reduce((s2, x) => s2 + x.net, 0)) : null,
+            net_partial: known.length < withSales.length,
+            cancelled: platforms.reduce((s2, x) => s2 + x.cancelled, 0),
+            cancelled_gross: r2(platforms.reduce((s2, x) => s2 + x.cancelled_gross, 0)),
         },
     };
 }
@@ -569,12 +634,41 @@ const server = http.createServer(async (req, res) => {
             return b && (user.role === 'owner' || b.tenant_id === user.id) ? b : null;
         };
 
+        const renameMatch = url.pathname.match(/^\/api\/brands\/([^/]+)$/);
+        if (renameMatch && req.method === 'PATCH') {
+            const brand = canAccess(renameMatch[1]);
+            if (!brand) return send(res, 403, { error: 'forbidden' });
+            const { name_ar, name_en } = await readBody(req);
+            const patch = {};
+            if (typeof name_ar === 'string' && name_ar.trim()) patch.name_ar = name_ar.trim().slice(0, 120);
+            if (typeof name_en === 'string' && name_en.trim()) patch.name_en = name_en.trim().slice(0, 120);
+            if (!Object.keys(patch).length) return send(res, 400, { error: 'name_required' });
+            store.update('brands', brand.id, patch);
+            store.insert('audit_log', { actor: user.email, action: 'brand_renamed', brand_id: brand.id, to: patch.name_ar || patch.name_en });
+            await store.flush();
+            return send(res, 200, { brand: store.one('brands', (b) => b.id === brand.id) });
+        }
+
+        const invMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/invoices$/);
+        if (invMatch && req.method === 'GET') {
+            if (!canAccess(invMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const validDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(v));
+            let from = url.searchParams.get('from'), to = url.searchParams.get('to');
+            if (!validDay(from) || !validDay(to)) {
+                const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 7));
+                to = dayKey(Date.now());
+                from = dayKey(Date.now() - (days - 1) * 86400000);
+            }
+            if (from > to) [from, to] = [to, from];
+            return send(res, 200, brandInvoices(invMatch[1], from, to));
+        }
+
         const anMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/analytics$/);
         if (anMatch) {
             if (!canAccess(anMatch[1])) return send(res, 403, { error: 'forbidden' });
             const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 7));
             const pf = PLATFORMS.includes(url.searchParams.get('platform')) ? url.searchParams.get('platform') : null;
-            return send(res, 200, brandAnalytics(anMatch[1], days, pf, url.searchParams.get('status')));
+            return send(res, 200, brandAnalytics(anMatch[1], days, pf, url.searchParams.get('status'), (url.searchParams.get('q') || '').slice(0, 80)));
         }
 
         const dashMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/dashboard$/);
