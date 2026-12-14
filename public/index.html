@@ -103,13 +103,39 @@ td { padding: 11px 10px; }
   .inlineform, .menuadd { grid-template-columns: 1fr; }
   .card { padding: 16px 12px; }
 }
+
+/* ---- organized portal: nav, invoices, i18n, print ---- */
+.topnav { position: sticky; top: 8px; z-index: 20; display: flex; gap: 6px; flex-wrap: wrap; background: #fffffff2; border: 1px solid var(--line); border-radius: 999px; padding: 6px; margin-bottom: 16px; box-shadow: 0 6px 18px -12px #06302b55; }
+.topnav a { color: var(--ink); text-decoration: none; font-size: 13.5px; font-weight: 700; padding: 6px 13px; border-radius: 999px; }
+.topnav a:hover { background: #eef5f2; }
+section[id] { scroll-margin-top: 76px; }
+html[dir="ltr"] h2 { border-right: none; border-left: 4px solid var(--gold); padding-right: 0; padding-left: 12px; }
+html[dir="ltr"] th, html[dir="ltr"] td { text-align: left; }
+html[dir="ltr"] .passwrap button { left: auto; right: 6px; }
+html[dir="ltr"] .passwrap input { padding-left: 14px; padding-right: 64px; }
+.langbtn { background: #f2b33d; color: #06302b; border-radius: 999px; padding: 7px 16px; font-size: 13.5px; font-weight: 800; }
+.invcontrols { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+.invcontrols label { margin: 0 0 4px; }
+.invcontrols input, .invcontrols select { width: auto; padding: 9px 11px; border: 1.5px solid var(--line); border-radius: 12px; font-family: inherit; font-size: 14px; background: #fbfaf7; }
+.invoice-doc { background: #fff; border: 1.5px solid var(--line); border-radius: 16px; padding: 26px; margin-top: 14px; }
+.invoice-doc .inv-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; border-bottom: 3px solid var(--gold); padding-bottom: 14px; margin-bottom: 14px; }
+.invoice-doc h3 { color: var(--ink); font-size: 22px; }
+.invoice-doc .inv-total { background: var(--ink); color: #fff; border-radius: 12px; padding: 14px 18px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 14px; font-weight: 700; }
+.invoice-doc .inv-total b { color: var(--gold); }
+@media print {
+  body { background: #fff; }
+  .wrap > *:not(#appView), #appView > *:not(#invoicesSection), .topnav, .no-print { display: none !important; }
+  #invoicesSection > *:not(#invoicePrint) { display: none !important; }
+  .wrap { max-width: none; padding: 0; }
+  .invoice-doc { border: none; border-radius: 0; padding: 8px; margin: 0; }
+}
 </style>
 </head>
 <body>
 <div class="wrap">
 
   <div id="loginView">
-    <div class="hero"><h1>تَحكُّم <b>بوابة التاجر</b></h1><p>دخول آمن لحسابك: أرقامك وطلباتك ومنيوك في مكان واحد.</p></div>
+    <div style="text-align:end;margin-bottom:10px"><button class="langbtn" id="langBtnLogin" type="button">English</button></div><div class="hero"><h1>تَحكُّم <b>بوابة التاجر</b></h1><p>دخول آمن لحسابك: أرقامك وطلباتك ومنيوك في مكان واحد.</p></div>
     <div class="card">
       <label>البريد الإلكتروني أو اسم المستخدم</label><input id="loginEmail" autocomplete="username">
       <label>كلمة المرور</label><div class="passwrap"><input id="loginPass" type="password" autocomplete="current-password"><button type="button" id="showPass" aria-label="إظهار كلمة المرور">إظهار</button></div>
@@ -121,7 +147,7 @@ td { padding: 11px 10px; }
   </div>
 
   <div id="appView" class="hidden">
-    <div class="mast"><b>تَحكُّم</b><span class="brand" id="mastBrand"></span><span class="spacer"></span><button class="ghost hidden" id="passwordBtn" style="color:#f2b33d;border-color:#f2b33d66">تغيير كلمة المرور</button><button class="ghost" id="logoutBtn" style="color:#f2b33d;border-color:#f2b33d66">خروج</button></div>
+    <div class="mast"><b>تَحكُّم</b><span class="brand" id="mastBrand"></span><span class="spacer"></span><button class="langbtn" id="langBtn" type="button">English</button><button class="ghost" id="renameBtn" style="color:#f2b33d;border-color:#f2b33d66">تعديل اسم البراند</button><button class="ghost hidden" id="passwordBtn" style="color:#f2b33d;border-color:#f2b33d66">تغيير كلمة المرور</button><button class="ghost" id="logoutBtn" style="color:#f2b33d;border-color:#f2b33d66">خروج</button></div>
     <dialog id="passwordDialog" dir="rtl" style="width:min(420px,90vw);border:0;border-radius:14px;padding:22px;color:#241b12">
       <form id="passwordForm">
         <h2 style="margin-top:0">تغيير كلمة مرور المالك</h2>
@@ -140,32 +166,47 @@ td { padding: 11px 10px; }
       </form>
     </dialog>
     <div class="chiprow" id="brandChips"></div>
+    <nav class="topnav no-print"><a href="#overviewSection">نظرة عامة</a><a href="#analyticsSection">التحليلات</a><a href="#appsSection">التطبيقات</a><a href="#invoicesSection">الفواتير</a><a href="#reportsSection">التقارير</a><a href="#menuSection">المنيو والعروض</a></nav>
     <div class="demonote hidden" id="demoNote"></div>
     <div id="alerts"></div>
-    <div class="band">
+    <section id="overviewSection"><div class="band">
       <div><b id="stOrders">-</b>الطلبات المكتملة اليوم</div>
       <div><b id="stGross">-</b>مبيعات اليوم قبل النسبة (ر.س)</div>
       <div><b id="stNet">-</b>صافي اليوم بعد النسبة (ر.س)</div>
     </div>
     <div class="mut" id="netNote" style="margin:-6px 0 14px"></div>
-    <h2>التقارير والتحليلات: كل التطبيقات</h2>
+    </section><section id="analyticsSection"><h2>التقارير والتحليلات: كل التطبيقات</h2>
     <div class="card" id="anCard">
       <div class="chiprow" id="anTabs"></div>
       <div class="chiprow" id="anDays"></div>
       <div id="anBody"><div class="mut">...جاري التحميل</div></div>
     </div>
-    <h2>التطبيقات</h2>
+    </section><section id="appsSection"><h2>التطبيقات</h2>
     <div id="appSections"></div>
+    </section><section id="invoicesSection"><h2>الفواتير</h2>
+    <div class="card">
+      <div class="mut no-print">اختر الفترة ثم اطبع فاتورة كل تطبيق لوحده أو الفاتورة المجمعة لكل التطبيقات. زر الطباعة يفتح طباعة المتصفح، ومنها تقدر تحفظ PDF.</div>
+      <div class="invcontrols no-print">
+        <div><label>الفترة</label><select id="invPeriod"><option value="1">اليوم</option><option value="7" selected>آخر 7 أيام</option><option value="30">آخر 30 يوم</option><option value="90">آخر 90 يوم</option><option value="custom">من / إلى</option></select></div>
+        <div><label>من</label><input type="date" id="invFrom"></div>
+        <div><label>إلى</label><input type="date" id="invTo"></div>
+        <button class="small" id="invCombined">الفاتورة المجمعة</button>
+        <button class="small ghost" id="invCsv">تصدير Excel/CSV</button>
+      </div>
+      <div class="chiprow no-print" id="invApps"></div>
+      <div id="invoicePrint"></div>
+      <div class="no-print" style="margin-top:12px"><button id="invPrintBtn">🖨 طباعة / حفظ PDF</button></div>
+    </div>
     <h2>الملخص المجمع: الفاتورة (اليوم)</h2>
     <div class="card"><div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>الطلبات المكتملة</th><th>قبل النسبة (ر.س)</th><th>نسبة التطبيق %</th><th>بعد النسبة (ر.س)</th></tr></thead><tbody id="perApp"></tbody><tfoot id="perAppFoot"></tfoot></table></div></div>
     <h2>رسم المبيعات حسب التطبيق</h2>
     <div class="card" id="salesChart"></div>
-    <h2>التقارير الأسبوعية (PDF)</h2>
+    </section><section id="reportsSection"><h2>التقارير الأسبوعية (PDF)</h2>
     <div class="card">
       <div id="reportList"></div>
       <div style="margin-top:10px"><button class="small" id="reportGen">أنشئ تقرير الأسبوع الماضي الآن</button></div>
     </div>
-    <h2>منتجات مشتركة (كل التطبيقات)</h2>
+    </section><section id="menuSection"><h2>منتجات مشتركة (كل التطبيقات)</h2>
     <div class="card" id="menuList"></div>
     <h2>العروض</h2>
     <div class="card">
@@ -176,7 +217,7 @@ td { padding: 11px 10px; }
         <button class="small" id="offerAdd">أضف</button>
       </div>
     </div>
-    <div class="foot">تحكم · بوابة إدارة تطبيقات التوصيل</div>
+    </section><div class="foot">تحكم · بوابة إدارة تطبيقات التوصيل</div>
   </div>
 
 </div>
@@ -333,13 +374,16 @@ async function selectBrand(id) {
         : (d.net_partial ? `الصافي جزئي: محسوب فقط لـ${d.net_known_apps} من ${d.net_apps_with_sales} تطبيقات لها مبيعات اليوم، لأن باقي التطبيقات لم تُدخل نسبتها بعد.` : 'الصافي محسوب من النسب المدخلة لكل تطبيق له مبيعات اليوم.')
         + (d.today_all ? ` · ملغي اليوم: ${d.today_cancelled} من ${d.today_all} (${d.today_cancel_rate ?? 0}%) بقيمة ${(d.today_cancelled_gross || 0).toLocaleString('en-US')} ر.س، غير محسوب في المبيعات.` : ' · لا طلبات حقيقية اليوم بعد.');
     const accounts = (await api(`/api/brands/${id}/platform-accounts`)).accounts;
+    renderAlerts(accounts);
     renderAppSections(d, accounts);
+    loadInvoices();
     loadAnalytics();
     renderInvoice(d);
     renderChart(d);
     renderReports(id);
     renderSharedMenu(d.menu || []);
     renderOffers(d.offers || []);
+    applyLang();
 }
 
 
@@ -347,7 +391,7 @@ const SRC_AR = { real:'حقيقي', real_no_orders:'حقيقي (لا طلبات 
 const SRC_CLS = { real:'active', real_no_orders:'active', demo:'pending', not_connected:'broken', connected_not_working:'broken' };
 const AN_TABS = [['dashboard','لوحة المعلومات'],['sales','المبيعات'],['operations','العمليات'],['orders','الطلبات'],['customers','العملاء'],['rewards','المكافآت']];
 const WD_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
-let anTab = 'dashboard', anDays = 7, anFilter = { platform: '', status: '' }, anData = null;
+let anTab = 'dashboard', anDays = 7, anFilter = { platform: '', status: '', q: '' }, anData = null;
 const fmt = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 function srcBadge(p) { return `<span class="status ${SRC_CLS[p.source]}">${SRC_AR[p.source]}</span>`; }
 function barSvg(vals, labels, color) {
@@ -380,7 +424,7 @@ function renderAnalytics() {
     let h = '';
     if (anTab === 'dashboard') {
         h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>الطلبات المكتملة</div><div><b>${fmt(t.gross)}</b>المبيعات قبل النسبة (ر.س)</div><div><b>${t.cancelled}</b>الملغي (من إجمالي ${t.orders_all})</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
-            `<div class="mut">الفترة: ${d.from} إلى ${d.to}</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}` +
+            `<div class="mut">الفترة: ${d.from} إلى ${d.to}${d.previous ? ` · مقارنة بالفترة السابقة (${d.previous.from} إلى ${d.previous.to}): المبيعات ${d.previous.gross_change_pct === null ? '—' : (d.previous.gross_change_pct >= 0 ? '▲ +' : '▼ ') + d.previous.gross_change_pct + '%'}، الطلبات ${d.previous.orders_change_pct === null ? '—' : (d.previous.orders_change_pct >= 0 ? '▲ +' : '▼ ') + d.previous.orders_change_pct + '%'}` : ''}</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}` +
             `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>الطلبات</th><th>المبيعات</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => fmt(v.gross)])}</tbody></table></div>`;
     } else if (anTab === 'sales') {
         h = `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>المبيعات قبل النسبة</th><th>النسبة %</th><th>بعد النسبة</th><th>متوسط الطلب</th></tr></thead><tbody>${perAppTable(d, [(v) => fmt(v.gross), (v) => v.commission_pct === null ? '<span class="mut">-</span>' : v.commission_pct, (v) => v.net === null ? '<span class="mut">-</span>' : fmt(v.net), (v) => fmt(v.avg_order)])}</tbody><tfoot><tr><td><b>الإجمالي</b></td><td></td><td><b>${fmt(t.gross)}</b></td><td></td><td>${t.net === null ? '<span class="mut">أدخل النسبة ليظهر الصافي</span>' : `<b>${fmt(t.net)}</b>${t.net_partial ? ' <span class="mut">(جزئي: تطبيقات لها نسبة فقط)</span>' : ''}`}</td><td><b>${fmt(t.avg_order)}</b></td></tr></tfoot></table></div>` +
@@ -394,7 +438,7 @@ function renderAnalytics() {
             `<div class="mut">الحالات: ${st || '-'}</div><div class="mut">وقت التحضير والتوصيل غير متاح: التطبيقات لا ترجعه في السحب الحالي.</div>`;
     } else if (anTab === 'orders') {
         const opts = Object.entries(PLATFORM_AR).map(([p, ar]) => `<option value="${p}" ${anFilter.platform === p ? 'selected' : ''}>${ar}</option>`).join('');
-        h = `<div style="display:flex;gap:8px;margin-bottom:10px"><select id="anPf" style="padding:8px;border-radius:10px"><option value="">كل التطبيقات</option>${opts}</select>` +
+        h = `<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><input id="anQ" placeholder="ابحث برقم الطلب..." value="${(anFilter.q || '').replace(/"/g, '')}" style="width:200px;padding:8px 12px"><select id="anPf" style="padding:8px;border-radius:10px"><option value="">كل التطبيقات</option>${opts}</select>` +
             `<select id="anSt" style="padding:8px;border-radius:10px"><option value="">كل الحالات</option><option value="completed" ${anFilter.status === 'completed' ? 'selected' : ''}>مكتمل</option><option value="cancelled" ${anFilter.status === 'cancelled' ? 'selected' : ''}>ملغي</option></select></div>` +
             `<div class="mut">${d.orders_total} طلب حقيقي في الفترة (آخر ${d.orders.length} معروض؛ مرّر فوق الرقم لرؤية الرقم الكامل)</div><div class="tblwrap"><table><thead><tr><th>رقم</th><th>التطبيق</th><th>الحالة</th><th>القيمة</th><th>الوقت</th></tr></thead><tbody>` +
             d.orders.map((o) => `<tr><td title="${String(o.id).replace(/"/g, '')}">${shortId(o.id)}</td><td>${PLATFORM_AR[o.platform] || o.platform}</td><td>${orderStatusAr(o.status)}</td><td>${fmt(o.gross)}</td><td>${new Date(o.at).toLocaleString('ar-EG', { timeZone: 'Asia/Riyadh' })}</td></tr>`).join('') + '</tbody></table>';
@@ -408,7 +452,8 @@ function renderAnalytics() {
         h = '<div class="demonote">المكافآت غير مربوطة بعد: هي ميزة داخل بوابة تويو ولا ترجع بياناتها في السحب الحالي، لذلك لا نعرض أرقاما مخترعة هنا. عند توفر مصدر رسمي لها ستظهر في هذا القسم تلقائيا؛ وحتى ذلك الحين تابع نقاط عملائك من بوابة تويو مباشرة.</div>';
     }
     el.innerHTML = (['rewards'].includes(anTab) ? '' : note + cancelWarn) + h;
-    const pf = $('anPf'), st = $('anSt');
+    const pf = $('anPf'), st = $('anSt'), qq = $('anQ');
+    if (qq) qq.onchange = () => { anFilter.q = qq.value.trim(); loadAnalytics(); };
     if (pf) pf.onchange = () => { anFilter.platform = pf.value; loadAnalytics(); };
     if (st) st.onchange = () => { anFilter.status = st.value; loadAnalytics(); };
 }
@@ -418,9 +463,10 @@ async function loadAnalytics() {
     $('anDays').innerHTML = [7, 30, 90].map((n) => `<button class="chip ${n === anDays ? 'on' : ''}" data-d="${n}">${n} يوم</button>`).join('');
     $('anTabs').querySelectorAll('button').forEach((b) => { b.onclick = () => { anTab = b.dataset.t; loadAnalytics(); }; });
     $('anDays').querySelectorAll('button').forEach((b) => { b.onclick = () => { anDays = Number(b.dataset.d); loadAnalytics(); }; });
-    const q = `days=${anDays}&platform=${anFilter.platform}&status=${anFilter.status}`;
+    const q = `days=${anDays}&platform=${anFilter.platform}&status=${anFilter.status}&q=${encodeURIComponent(anFilter.q || '')}`;
     anData = await api(`/api/brands/${currentBrand}/analytics?${q}`);
     renderAnalytics();
+    applyLang();
 }
 
 function miniChart(series) {
@@ -633,6 +679,189 @@ async function connect(platform) {
     await api(`/api/brands/${currentBrand}/platform-accounts`, { method: 'POST', body: JSON.stringify({ platform, username, password }) });
     selectBrand(currentBrand);
 }
+
+
+/* ---- sync alerts ---- */
+function renderAlerts(accounts) {
+    const bad = (accounts || []).filter((a) => a.last_error || a.status === 'broken');
+    const el = $('alerts');
+    if (!bad.length) { el.innerHTML = ''; return; }
+    el.innerHTML = bad.map((a) => {
+        const lastOk = a.last_success_at ? new Date(a.last_success_at).toLocaleString('ar-EG', { timeZone: 'Asia/Riyadh' }) : 'غير معروف';
+        return `<div class="warnnote">⚠ مزامنة ${PLATFORM_AR[a.platform] || a.platform} متوقفة${a.last_error ? ` (${ERR_AR[a.last_error] || a.last_error})` : ''}. آخر مزامنة ناجحة: ${lastOk}. الأرقام المعروضة لهذا التطبيق قد لا تشمل الطلبات الأحدث.</div>`;
+    }).join('');
+}
+
+/* ---- invoices ---- */
+let invData = null, invPlatform = null; // null = combined
+async function loadInvoices() {
+    if (!currentBrand) return;
+    const period = $('invPeriod').value;
+    let q;
+    if (period === 'custom' && $('invFrom').value && $('invTo').value) q = `from=${$('invFrom').value}&to=${$('invTo').value}`;
+    else q = `days=${period === 'custom' ? 7 : period}`;
+    invData = await api(`/api/brands/${currentBrand}/invoices?${q}`);
+    $('invApps').innerHTML = Object.entries(PLATFORM_AR).map(([p, ar]) =>
+        `<button class="chip ${invPlatform === p ? 'on' : ''}" data-inv="${p}">فاتورة ${ar}</button>`).join('');
+    $('invApps').querySelectorAll('button').forEach((b) => { b.onclick = () => { invPlatform = b.dataset.inv; renderInvoiceDoc(); loadInvoicesChips(); }; });
+    renderInvoiceDoc();
+}
+function loadInvoicesChips() {
+    $('invApps').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.inv === invPlatform));
+    applyLang();
+}
+function invRow(x) {
+    return `<tr><td>${PLATFORM_AR[x.platform] || x.platform}</td><td>${x.orders}</td><td>${fmt(x.gross)}</td><td>${x.commission_pct === null ? '-' : x.commission_pct + '%'}</td><td>${x.commission_amount === null ? '-' : fmt(x.commission_amount)}</td><td>${x.net === null ? '-' : fmt(x.net)}</td><td>${x.cancelled}</td></tr>`;
+}
+function renderInvoiceDoc() {
+    if (!invData) return;
+    const b = brands.find((x) => x.id === currentBrand) || {};
+    const rows = invPlatform ? invData.platforms.filter((x) => x.platform === invPlatform) : invData.platforms;
+    const t = invPlatform ? rows[0] : invData.totals;
+    const title = invPlatform ? `فاتورة ${PLATFORM_AR[invPlatform]}` : 'الفاتورة المجمعة: كل التطبيقات';
+    const netNote = t.net === null || t.net === undefined
+        ? 'الصافي غير محسوب: لم تُدخل نسبة التطبيق بعد.'
+        : (t.net_partial ? 'الصافي جزئي: محسوب فقط للتطبيقات التي أُدخلت نسبتها.' : '');
+    $('invoicePrint').innerHTML = `<div class="invoice-doc">
+      <div class="inv-head"><div><h3>${title}</h3><div class="mut">${b.name_ar || ''} · تحكم بوابة التاجر</div></div>
+      <div class="mut">الفترة: ${invData.from} إلى ${invData.to}<br>تاريخ الإصدار: ${new Date().toLocaleDateString('ar-EG', { timeZone: 'Asia/Riyadh' })}</div></div>
+      <div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>الطلبات المكتملة</th><th>المبيعات قبل النسبة (ر.س)</th><th>نسبة التطبيق</th><th>قيمة النسبة (ر.س)</th><th>الصافي بعد النسبة (ر.س)</th><th>ملغي</th></tr></thead>
+      <tbody>${rows.map(invRow).join('')}</tbody></table></div>
+      <div class="inv-total"><span>الإجمالي: ${t.orders} طلب · مبيعات ${fmt(t.gross)} ر.س</span><span>الصافي: <b>${t.net === null || t.net === undefined ? '-' : fmt(t.net) + ' ر.س'}</b></span></div>
+      <div class="mut" style="margin-top:10px">الطلبات الملغاة (${t.cancelled} بقيمة ${fmt(t.cancelled_gross)} ر.س) غير محسوبة في المبيعات. ${netNote}</div>
+    </div>`;
+    applyLang();
+}
+$('invPeriod').onchange = loadInvoices;
+$('invFrom').onchange = loadInvoices;
+$('invTo').onchange = loadInvoices;
+$('invCombined').onclick = () => { invPlatform = null; renderInvoiceDoc(); loadInvoicesChips(); };
+$('invPrintBtn').onclick = () => window.print();
+$('invCsv').onclick = () => {
+    if (!invData) return;
+    const head = ['platform','orders','gross_sar','commission_pct','commission_sar','net_sar','cancelled','cancelled_gross_sar'];
+    const lines = [head.join(',')].concat(invData.platforms.map((x) =>
+        [x.platform, x.orders, x.gross, x.commission_pct ?? '', x.commission_amount ?? '', x.net ?? '', x.cancelled, x.cancelled_gross].join(',')));
+    const t = invData.totals;
+    lines.push(['TOTAL', t.orders, t.gross, '', t.commission_amount ?? '', t.net ?? '', t.cancelled, t.cancelled_gross].join(','));
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tahakkum-invoices-${invData.from}-${invData.to}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+};
+$('renameBtn').onclick = async () => {
+    const b = brands.find((x) => x.id === currentBrand);
+    if (!b) return;
+    const name = prompt('اسم البراند الجديد:', b.name_ar);
+    if (!name || !name.trim() || name.trim() === b.name_ar) return;
+    await api(`/api/brands/${currentBrand}`, { method: 'PATCH', body: JSON.stringify({ name_ar: name.trim() }) });
+    await boot();
+};
+
+/* ---- Arabic / English portal ---- */
+const I18N = [
+['تَحكُّم بوابة التاجر','Tahakkum Merchant Portal'],['تَحكُّم','Tahakkum'],['بوابة التاجر','Merchant Portal'],
+['دخول آمن لحسابك: أرقامك وطلباتك ومنيوك في مكان واحد.','Secure access: your numbers, orders and menu in one place.'],
+['البريد الإلكتروني أو اسم المستخدم','Email or username'],['كلمة المرور','Password'],['إظهار','Show'],['إخفاء','Hide'],
+['نسيت كلمة المرور؟ لا توجد استعادة بالبريد حاليا؛ تواصل مع مالك الحساب لإعادة تعيينها.','Forgot your password? Email recovery is not available yet; contact the account owner to reset it.'],
+['دخول','Sign in'],['بيانات الدخول غير صحيحة.','Incorrect sign-in details.'],['خروج','Sign out'],
+['تغيير كلمة المرور','Change password'],['تعديل اسم البراند','Rename brand'],['+ براند جديد','+ New brand'],['أضف أول براند','Add your first brand'],
+['نظرة عامة','Overview'],['التحليلات','Analytics'],['التطبيقات','Apps'],['الفواتير','Invoices'],['التقارير','Reports'],['المنيو والعروض','Menu & offers'],
+['الطلبات المكتملة اليوم','Completed orders today'],['مبيعات اليوم قبل النسبة (ر.س)','Today sales before commission (SAR)'],['صافي اليوم بعد النسبة (ر.س)','Today net after commission (SAR)'],
+['التقارير والتحليلات: كل التطبيقات','Reports & analytics: all apps'],['...جاري التحميل','Loading...'],
+['الملخص المجمع: الفاتورة (اليوم)','Combined summary: invoice (today)'],['رسم المبيعات حسب التطبيق','Sales chart by app'],
+['التقارير الأسبوعية (PDF)','Weekly reports (PDF)'],['أنشئ تقرير الأسبوع الماضي الآن','Generate last week report now'],
+['منتجات مشتركة (كل التطبيقات)','Shared products (all apps)'],['العروض','Offers'],['اسم العرض','Offer name'],['خصم %','Discount %'],['أضف','Add'],
+['تحكم · بوابة إدارة تطبيقات التوصيل','Tahakkum · Delivery apps management portal'],
+['اختر الفترة ثم اطبع فاتورة كل تطبيق لوحده أو الفاتورة المجمعة لكل التطبيقات. زر الطباعة يفتح طباعة المتصفح، ومنها تقدر تحفظ PDF.','Choose a period, then print each app invoice separately or the combined invoice. The print button opens browser printing, where you can save as PDF.'],
+['الفترة','Period'],['اليوم','Today'],['آخر 7 أيام','Last 7 days'],['آخر 30 يوم','Last 30 days'],['آخر 90 يوم','Last 90 days'],['من / إلى','From / to'],['من','From'],['إلى','To'],
+['الفاتورة المجمعة','Combined invoice'],['تصدير Excel/CSV','Export Excel/CSV'],['🖨 طباعة / حفظ PDF','🖨 Print / Save PDF'],
+['الفاتورة المجمعة: كل التطبيقات','Combined invoice: all apps'],['فاتورة','Invoice'],['تحكم بوابة التاجر','Tahakkum Merchant Portal'],
+['تاريخ الإصدار:','Issued:'],['التطبيق','App'],['الطلبات المكتملة','Completed orders'],['المبيعات قبل النسبة (ر.س)','Sales before commission (SAR)'],
+['نسبة التطبيق','App commission'],['قيمة النسبة (ر.س)','Commission amount (SAR)'],['الصافي بعد النسبة (ر.س)','Net after commission (SAR)'],['ملغي','Cancelled'],
+['الإجمالي:','Total:'],['طلب · مبيعات','orders · sales'],['الصافي:','Net:'],['ر.س','SAR'],
+['الطلبات الملغاة','Cancelled orders'],['بقيمة','worth'],['غير محسوبة في المبيعات.','are excluded from sales.'],
+['الصافي غير محسوب: لم تُدخل نسبة التطبيق بعد.','Net not calculated: the app commission rate has not been entered yet.'],
+['الصافي جزئي: محسوب فقط للتطبيقات التي أُدخلت نسبتها.','Partial net: calculated only for apps with an entered rate.'],
+['هنقرستيشن','HungerStation'],['جاهز','Jahez'],['تويو','ToYou'],['كيتا','Keeta'],['نينجا','Ninja'],['ذا شيفز','The Chefz'],
+['مطعم الفرن الإيطالي','Italian Oven Restaurant'],['برجر فاكتوري','Burger Factory'],['شاورما زمان','Shawarma Zaman'],
+['لوحة المعلومات','Dashboard'],['المبيعات','Sales'],['العمليات','Operations'],['الطلبات','Orders'],['العملاء','Customers'],['المكافآت','Rewards'],
+['يوم','days'],['المصدر','Source'],['المبيعات قبل النسبة','Sales before commission'],['النسبة %','Commission %'],['بعد النسبة','After commission'],['متوسط الطلب','Average order'],
+['الإجمالي','Total'],['أدخل النسبة ليظهر الصافي','Enter the rate to show net'],['جزئي: تطبيقات لها نسبة فقط','partial: apps with a rate only'],
+['المبيعات اليومية (كل التطبيقات)','Daily sales (all apps)'],['مكتمل','Completed'],['نسبة الإلغاء','Cancellation rate'],['قيمة الملغي','Cancelled value'],
+['الطلبات حسب الساعة','Orders by hour'],['الطلبات حسب اليوم','Orders by weekday'],['الحالات:','Statuses:'],
+['وقت التحضير والتوصيل غير متاح: التطبيقات لا ترجعه في السحب الحالي.','Preparation and delivery times are unavailable: apps do not return them in the current pull.'],
+['كل التطبيقات','All apps'],['كل الحالات','All statuses'],['ابحث برقم الطلب...','Search by order number...'],
+['رقم','Number'],['الحالة','Status'],['القيمة','Amount'],['الوقت','Time'],
+['طلب حقيقي في الفترة (آخر','real orders in period (latest'],['معروض؛ مرّر فوق الرقم لرؤية الرقم الكامل)','shown; hover a number to see it in full)'],
+['عملاء مختلفين','Unique customers'],['جدد','New'],['عائدون','Returning'],['طلبوا أكثر من مرة','Ordered more than once'],
+['لا نخزن أسماء ولا أرقام: فقط معرّف مجهول مشفّر لكل عميل.','We store no names or phone numbers: only an anonymous hashed ID per customer.'],
+['حقيقي (لا طلبات في الفترة)','Real (no orders in period)'],['حقيقي','Real'],['تجريبي','Demo'],['غير مربوط','Not connected'],['مربوط ولا يسحب بيانات','Connected, not pulling data'],
+['نشط','Active'],['قيد الربط','Linking'],['يحتاج إعداد','Needs setup'],['يحتاج رمز تحقق','Needs verification code'],['متوقف','Stopped'],
+['آخر مزامنة:','Last sync:'],['لم تتم مزامنة بعد','No sync yet'],['تم سحب','Pulled'],['طلب سحب جاري التنفيذ...','Pull request in progress...'],
+['سحب الطلبات الآن','Pull orders now'],['اسم المستخدم','Username'],['ربط','Connect'],
+['بيانات الربط تُحفظ مشفرة (AES-256-GCM) على الخادم، ولا تظهر أبدا في الواجهة أو الردود؛ تُستخدم فقط لسحب طلباتك من بوابة التطبيق.','Link credentials are stored encrypted (AES-256-GCM) on the server and never shown in the interface or responses; they are only used to pull your orders from the app portal.'],
+['قبل النسبة','Before commission'],['ملغي اليوم:','Cancelled today:'],['من','of'],['غير محسوب في مبيعات اليوم.','excluded from today sales.'],
+['مبيعات آخر 7 أيام:','Last 7 days sales:'],['الطلبات الملغاة (آخر 6 شهور)','Cancelled orders (last 6 months)'],
+['لا توجد طلبات ملغاة.','No cancelled orders.'],['طلب ملغي بقيمة','cancelled orders worth'],['طلب','order'],
+['منيو','Menu'],['اسم المنتج','Product name'],['السعر (ر.س)','Price (SAR)'],['قفل المنتج','Disable product'],['تشغيل المنتج','Enable product'],
+['إيقاف العرض','Deactivate offer'],['تشغيل العرض','Activate offer'],['خصم','Discount'],
+['لا توجد عروض بعد. أضف أول عرض من الأسفل.','No offers yet. Add the first one below.'],
+['لا توجد تقارير بعد. التقرير يتولد آليا كل أسبوع، أو أنشئه الآن من الزر بالأسفل.','No reports yet. Reports generate weekly automatically, or create one now below.'],
+['الأسبوع','Week'],['تحميل PDF','Download PDF'],['لا توجد مبيعات اليوم بعد.','No sales today yet.'],
+['كل الأرقام بتوقيت السعودية، وحقيقية فقط؛ «الطلبات» تعني المكتملة، والملغي منفصل.','All figures are Saudi time and real only; “orders” means completed, cancelled is separate.'],
+['الفترة:','Period:'],['مقارنة بالفترة السابقة','vs previous period'],['الطلبات','Orders'],
+['مزامنة','Sync for'],['متوقفة','is stopped'],['آخر مزامنة ناجحة:','Last successful sync:'],['غير معروف','unknown'],
+['الأرقام المعروضة لهذا التطبيق قد لا تشمل الطلبات الأحدث.','Figures for this app may not include the newest orders.'],
+['الحساب يطلب رمز تحقق','Account requires a verification code'],['تعذر الوصول للبوابة','Portal unreachable'],['البوابة رفضت بسبب كثرة المحاولات','Portal rate-limited requests'],
+['انتهت الجلسة','Session expired'],['رد غير متوقع من البوابة','Unexpected portal response'],['الربط لهذا التطبيق لم يُبنَ بعد','Connector for this app is not built yet'],
+['البوابة تحجب الخادم، والسحب يتم عبر المتصفح','Portal blocks the server; pulling runs via browser'],['خطأ داخلي في الربط','Internal connector error'],
+['تغيير كلمة مرور المالك','Change owner password'],['سيُطلب منك تسجيل الدخول من جديد بعد حفظ كلمة المرور.','You will need to sign in again after saving.'],
+['كلمة المرور الحالية','Current password'],['كلمة المرور الجديدة (١٦ حرفًا على الأقل)','New password (at least 16 characters)'],['تأكيد كلمة المرور الجديدة','Confirm new password'],
+['حفظ كلمة المرور','Save password'],['إلغاء','Cancel'],
+['تم تغيير كلمة المرور. سجّل دخولك بكلمة المرور الجديدة.','Password changed. Sign in with your new password.'],
+];
+let lang = localStorage.getItem('tahakkum_lang') || 'ar';
+const origText = new WeakMap();
+function translateNode(node) {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const n of nodes) {
+        if (!origText.has(n)) origText.set(n, n.nodeValue);
+        let v = origText.get(n);
+        if (lang === 'en') {
+            for (const [ar, en] of I18N) if (v.includes(ar)) v = v.split(ar).join(en);
+        }
+        if (n.nodeValue !== v) n.nodeValue = v;
+    }
+    node.querySelectorAll && node.querySelectorAll('[placeholder]').forEach((el) => {
+        if (!el.dataset.phAr) el.dataset.phAr = el.placeholder;
+        let v = el.dataset.phAr;
+        if (lang === 'en') for (const [ar, en] of I18N) if (v.includes(ar)) v = v.split(ar).join(en);
+        el.placeholder = v;
+    });
+}
+function applyLang() {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'en' ? 'ltr' : 'rtl';
+    document.title = lang === 'en' ? 'Tahakkum: Unified Merchant Portal' : 'تحكم: بوابة التاجر الموحدة';
+    const label = lang === 'en' ? 'العربية' : 'English';
+    if ($('langBtn')) $('langBtn').textContent = label;
+    if ($('langBtnLogin')) $('langBtnLogin').textContent = label;
+    translateNode(document.body);
+}
+function toggleLang() {
+    lang = lang === 'en' ? 'ar' : 'en';
+    localStorage.setItem('tahakkum_lang', lang);
+    applyLang();
+    if (currentBrand) selectBrand(currentBrand);
+}
+$('langBtn').onclick = toggleLang;
+$('langBtnLogin').onclick = toggleLang;
+applyLang();
 
 (async () => { try { await boot(); } catch { showLogin(); } })();
 </script>
