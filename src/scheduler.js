@@ -62,8 +62,18 @@ export function startScheduler(store, log = console.log) {
         return result;
     }
 
+    function tenantLicenseBlocked(brandId) {
+        const brand = store.one('brands', (b) => b.id === brandId);
+        if (!brand) return true;
+        const tenant = store.one('users', (u) => u.id === brand.tenant_id);
+        if (!tenant || tenant.role !== 'merchant') return false;
+        const lic = store.one('licenses', (l) => l.tenant_id === tenant.id);
+        return !!lic && (lic.status === 'suspended' || (lic.expires_at && new Date(lic.expires_at) <= new Date()));
+    }
+
     async function tick() {
-        const accounts = store.find('platform_accounts', (a) => a.status === 'active' || a.status === 'pending');
+        // Suspended/expired clients stop syncing until renewed.
+        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !tenantLicenseBlocked(a.brand_id));
         for (const acc of accounts) await syncAccount(acc);
         await weeklyReports();
     }
@@ -75,6 +85,7 @@ export function startScheduler(store, log = console.log) {
         try {
             const range = previousWeekRange();
             for (const brand of store.data.brands) {
+                if (tenantLicenseBlocked(brand.id)) continue;
                 if (store.one('reports', (r) => r.brand_id === brand.id && r.week_start === range.start && r.week_end === range.end)) continue;
                 const hasOrders = store.find('orders', (o) => {
                     if (o.brand_id !== brand.id) return false;

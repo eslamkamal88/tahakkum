@@ -1,0 +1,143 @@
+// Clients & licensing integration test: boots the real server on a temp DB.
+// Run: npm test
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert';
+
+const PORT = 18099;
+const base = `http://127.0.0.1:${PORT}`;
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tahakkum-test-'));
+const env = {
+    ...process.env, PORT: String(PORT), DATA_DIR: dataDir,
+    OWNER_EMAIL: 'owner@test.local', OWNER_PASSWORD: 'owner-test-password-123',
+    MASTER_KEY: 'a'.repeat(64),
+};
+delete env.TURSO_URL; delete env.TURSO_TOKEN;
+
+const server = spawn('node', ['src/server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+server.stdout.on('data', (d) => { log += d; });
+server.stderr.on('data', (d) => { log += d; });
+
+async function req(method, p, { cookie, body } = {}) {
+    const r = await fetch(base + p, {
+        method,
+        headers: { 'content-type': 'application/json', origin: base, ...(cookie ? { cookie } : {}) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await r.text();
+    let json = {};
+    try { json = JSON.parse(text); } catch {}
+    return { status: r.status, json, cookie: (r.headers.get('set-cookie') || '').split(';')[0] };
+}
+async function login(email, password) {
+    const r = await req('POST', '/api/login', { body: { email, password } });
+    return r;
+}
+
+try {
+    for (let i = 0; i < 50; i++) {
+        try { const h = await fetch(base + '/health'); if (h.ok) break; } catch {}
+        await new Promise((r) => setTimeout(r, 200));
+    }
+    const owner = await login('owner@test.local', 'owner-test-password-123');
+    assert.equal(owner.status, 200, 'owner login');
+    const ownerBrands = await req('GET', '/api/brands', { cookie: owner.cookie });
+    assert.ok(ownerBrands.json.brands.length >= 2, 'owner demo brands exist');
+
+    // Create two clients; second gets a generated password.
+    const c1 = await req('POST', '/api/admin/merchants', { cookie: owner.cookie, body: {
+        restaurant_name: 'مطعم العميل الأول', contact_name: 'أحمد', email: 'client1@test.local',
+        password: 'client-one-pass', license_days: 365, max_brands: 1, notes: 'test',
+    }});
+    assert.equal(c1.status, 200, 'create client1: ' + JSON.stringify(c1.json));
+    assert.equal(c1.json.license.state, 'active');
+    const c2 = await req('POST', '/api/admin/merchants', { cookie: owner.cookie, body: {
+        restaurant_name: 'Client Two', contact_name: 'Sara', email: 'client2@test.local', license_days: 30, max_brands: 2,
+    }});
+    assert.equal(c2.status, 200, 'create client2');
+    assert.ok(c2.json.generated_password && c2.json.generated_password.length >= 8, 'generated password returned once');
+
+    // Duplicate email rejected; non-owner cannot create clients.
+    const dup = await req('POST', '/api/admin/merchants', { cookie: owner.cookie, body: { restaurant_name: 'X', email: 'client1@test.local' } });
+    assert.equal(dup.status, 409, 'duplicate email');
+
+    const l1 = await login('client1@test.local', 'client-one-pass');
+    assert.equal(l1.status, 200, 'client1 login');
+    const l2 = await login('client2@test.local', c2.json.generated_password);
+    assert.equal(l2.status, 200, 'client2 login with generated password');
+
+    // Isolation: each sees only own brand; cross-access forbidden.
+    const b1 = await req('GET', '/api/brands', { cookie: l1.cookie });
+    const b2 = await req('GET', '/api/brands', { cookie: l2.cookie });
+    assert.equal(b1.json.brands.length, 1);
+    assert.equal(b2.json.brands.length, 1);
+    assert.notEqual(b1.json.brands[0].id, b2.json.brands[0].id);
+    const cross = await req('GET', `/api/brands/${b2.json.brands[0].id}/dashboard`, { cookie: l1.cookie });
+    assert.equal(cross.status, 403, 'cross-tenant dashboard forbidden');
+    const crossInv = await req('GET', `/api/brands/${b1.json.brands[0].id}/invoices`, { cookie: l2.cookie });
+    assert.equal(crossInv.status, 403, 'cross-tenant invoices forbidden');
+    const ownerBrandIds = new Set(ownerBrands.json.brands.map((b) => b.id));
+    assert.ok(!ownerBrandIds.has(b1.json.brands[0].id), 'owner list excludes client brands');
+
+    // Brand limit enforced (client1 max 1).
+    const over = await req('POST', '/api/brands', { cookie: l1.cookie, body: { name_ar: 'فرع إضافي' } });
+    assert.equal(over.status, 403);
+    assert.equal(over.json.error, 'brand_limit_reached');
+
+    // Terms: required, then accepted.
+    const me1 = await req('GET', '/api/me', { cookie: l1.cookie });
+    assert.equal(me1.json.terms_required, true);
+    assert.equal(me1.json.license.restaurant_name, 'مطعم العميل الأول');
+    const terms = await req('POST', '/api/me/terms', { cookie: l1.cookie, body: {} });
+    assert.equal(terms.status, 200);
+    const me1b = await req('GET', '/api/me', { cookie: l1.cookie });
+    assert.equal(me1b.json.terms_required, false);
+
+    // Client password change works and revokes sessions.
+    const pw = await req('POST', '/api/me/password', { cookie: l1.cookie, body: { currentPassword: 'client-one-pass', newPassword: 'client-one-new-pass' } });
+    assert.equal(pw.status, 200, 'client password change: ' + JSON.stringify(pw.json));
+    const oldSession = await req('GET', '/api/me', { cookie: l1.cookie });
+    assert.equal(oldSession.status, 401, 'old session revoked');
+    const l1b = await login('client1@test.local', 'client-one-new-pass');
+    assert.equal(l1b.status, 200, 'login with new password');
+
+    // Suspend blocks existing session and new login; reactivate restores.
+    const id1 = c1.json.merchant.id;
+    const susp = await req('PATCH', `/api/admin/merchants/${id1}/license`, { cookie: owner.cookie, body: { action: 'suspend' } });
+    assert.equal(susp.json.license.state, 'suspended');
+    const blockedSession = await req('GET', '/api/me', { cookie: l1b.cookie });
+    assert.ok([401, 403].includes(blockedSession.status), 'suspended session blocked (revoked or license error)');
+    const blockedLogin = await login('client1@test.local', 'client-one-new-pass');
+    assert.equal(blockedLogin.status, 403);
+    assert.ok(blockedLogin.json.message_ar && blockedLogin.json.message_en, 'bilingual block message');
+    await req('PATCH', `/api/admin/merchants/${id1}/license`, { cookie: owner.cookie, body: { action: 'activate' } });
+    const back = await login('client1@test.local', 'client-one-new-pass');
+    assert.equal(back.status, 200, 'reactivated login');
+
+    // Expiry blocks; renewal restores and extends.
+    await req('PATCH', `/api/admin/merchants/${id1}/license`, { cookie: owner.cookie, body: { expires_at: new Date(Date.now() - 86400000).toISOString() } });
+    const expired = await login('client1@test.local', 'client-one-new-pass');
+    assert.equal(expired.status, 403);
+    assert.equal(expired.json.error, 'license_expired');
+    const renewed = await req('PATCH', `/api/admin/merchants/${id1}/license`, { cookie: owner.cookie, body: { action: 'renew', days: 365 } });
+    assert.equal(renewed.json.license.state, 'active');
+    assert.ok(new Date(renewed.json.license.expires_at) > new Date(Date.now() + 300 * 86400000), 'renewal extends ~1y');
+    const back2 = await login('client1@test.local', 'client-one-new-pass');
+    assert.equal(back2.status, 200, 'renewed login');
+
+    // Owner client list shows both with license state; owner data intact.
+    const list = await req('GET', '/api/admin/merchants', { cookie: owner.cookie });
+    assert.equal(list.json.merchants.length, 2);
+    assert.ok(list.json.merchants.every((m) => m.license && m.brands.length === 1));
+    const ownerBrandsAfter = await req('GET', '/api/brands', { cookie: owner.cookie });
+    assert.equal(ownerBrandsAfter.json.brands.length, ownerBrands.json.brands.length, 'owner brands unchanged');
+
+    console.log('clients-licensing: all assertions passed');
+} finally {
+    server.kill('SIGTERM');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    if (process.exitCode) console.error(log.slice(-2000));
+}

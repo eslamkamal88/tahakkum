@@ -129,6 +129,14 @@ html[dir="ltr"] .passwrap input { padding-left: 14px; padding-right: 64px; }
   .wrap { max-width: none; padding: 0; }
   .invoice-doc { border: none; border-radius: 0; padding: 8px; margin: 0; }
 }
+.admin-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 14px; }
+.admin-grid .wide { grid-column:1/-1; }
+@media (max-width:640px){ .admin-grid{grid-template-columns:1fr} }
+.client-row { border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:10px; background:#fbfaf7; }
+.client-row .acts { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; }
+.lic-active{background:#e3f3e9;color:#1e7b45}.lic-suspended,.lic-expired{background:#fbe3e1;color:#b3261e}
+textarea{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:11px 13px;font-size:15px;font-family:inherit;background:#fbfaf7}
+select{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:11px 13px;font-size:15px;font-family:inherit;background:#fbfaf7}
 </style>
 </head>
 <body>
@@ -150,14 +158,14 @@ html[dir="ltr"] .passwrap input { padding-left: 14px; padding-right: 64px; }
     <div class="mast"><b>تَحكُّم</b><span class="brand" id="mastBrand"></span><span class="spacer"></span><button class="langbtn" id="langBtn" type="button">English</button><button class="ghost" id="renameBtn" style="color:#f2b33d;border-color:#f2b33d66">تعديل اسم البراند</button><button class="ghost hidden" id="passwordBtn" style="color:#f2b33d;border-color:#f2b33d66">تغيير كلمة المرور</button><button class="ghost" id="logoutBtn" style="color:#f2b33d;border-color:#f2b33d66">خروج</button></div>
     <dialog id="passwordDialog" dir="rtl" style="width:min(420px,90vw);border:0;border-radius:14px;padding:22px;color:#241b12">
       <form id="passwordForm">
-        <h2 style="margin-top:0">تغيير كلمة مرور المالك</h2>
+        <h2 style="margin-top:0">تغيير كلمة المرور</h2>
         <p>سيُطلب منك تسجيل الدخول من جديد بعد حفظ كلمة المرور.</p>
         <label for="oldPassword">كلمة المرور الحالية</label>
         <input id="oldPassword" type="password" autocomplete="current-password" maxlength="256" required>
-        <label for="newPassword">كلمة المرور الجديدة (١٦ حرفًا على الأقل)</label>
-        <input id="newPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required>
+        <label for="newPassword">كلمة المرور الجديدة (١٠ أحرف على الأقل)</label>
+        <input id="newPassword" type="password" autocomplete="new-password" minlength="10" maxlength="128" required>
         <label for="confirmPassword">تأكيد كلمة المرور الجديدة</label>
-        <input id="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="128" required>
+        <input id="confirmPassword" type="password" autocomplete="new-password" minlength="10" maxlength="128" required>
         <div class="err hidden" role="alert" id="passwordErr"></div>
         <div style="margin-top:14px;display:flex;gap:8px">
           <button id="savePassword" type="submit">حفظ كلمة المرور</button>
@@ -166,7 +174,27 @@ html[dir="ltr"] .passwrap input { padding-left: 14px; padding-right: 64px; }
       </form>
     </dialog>
     <div class="chiprow" id="brandChips"></div>
-    <nav class="topnav no-print"><a href="#overviewSection">نظرة عامة</a><a href="#analyticsSection">التحليلات</a><a href="#appsSection">التطبيقات</a><a href="#invoicesSection">الفواتير</a><a href="#reportsSection">التقارير</a><a href="#menuSection">المنيو والعروض</a></nav>
+    <nav class="topnav no-print"><a href="#overviewSection">نظرة عامة</a><a href="#analyticsSection">التحليلات</a><a href="#appsSection">التطبيقات</a><a href="#invoicesSection">الفواتير</a><a href="#reportsSection">التقارير</a><a href="#menuSection">المنيو والعروض</a><a href="#adminSection" id="adminNav" class="hidden">العملاء والتراخيص</a><a href="#licenseSection" id="licenseNav" class="hidden">ترخيصي</a></nav>
+    <section id="licenseSection" class="hidden"><h2>ترخيصي وشروط الاستخدام</h2><div class="card" id="licenseCard"></div></section>
+    <section id="adminSection" class="hidden"><h2>العملاء والتراخيص</h2>
+    <div class="card">
+      <div class="subh">إنشاء عميل جديد (بيع نسخة مرخصة لمطعم)</div>
+      <div class="mut">كل عميل له حسابه وبياناته المنفصلة، ولا يقدر يبيع النسخة أو يشاركها. اترك كلمة المرور فاضية وسيتم توليدها وعرضها مرة واحدة.</div>
+      <div class="admin-grid">
+        <div><label>اسم المطعم</label><input id="clRestaurant"></div>
+        <div><label>اسم المسؤول</label><input id="clContact"></div>
+        <div><label>بريد الدخول</label><input id="clEmail" autocomplete="off"></div>
+        <div><label>كلمة مرور أولية (اختياري)</label><input id="clPassword" autocomplete="new-password"></div>
+        <div><label>مدة الترخيص</label><select id="clDays"><option value="30">شهر</option><option value="90">3 شهور</option><option value="180">6 شهور</option><option value="365" selected>سنة</option><option value="730">سنتين</option></select></div>
+        <div><label>عدد البراندات/الفروع المسموح</label><input id="clMaxBrands" type="number" min="1" max="100" value="1"></div>
+        <div class="wide"><label>ملاحظات</label><textarea id="clNotes" rows="2"></textarea></div>
+      </div>
+      <div style="margin-top:12px"><button id="clCreate">إنشاء العميل والترخيص</button></div>
+      <div class="demonote hidden" id="clResult" style="margin-top:12px"></div>
+      <div class="err hidden" id="clErr"></div>
+    </div>
+    <div class="card"><div class="subh">العملاء الحاليون</div><div id="clientList"><div class="mut">...جاري التحميل</div></div></div>
+    </section>
     <div class="demonote hidden" id="demoNote"></div>
     <div id="alerts"></div>
     <section id="overviewSection"><div class="band">
@@ -271,7 +299,12 @@ $('loginBtn').onclick = async () => {
     $('loginErr').classList.add('hidden');
     const r = await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: $('loginEmail').value.trim().toLowerCase(), password: $('loginPass').value }) });
-    if (!r.ok) return $('loginErr').classList.remove('hidden');
+    if (!r.ok) {
+        let msg = 'بيانات الدخول غير صحيحة.';
+        try { const e = await r.json(); if (e.error === 'license_expired' || e.error === 'license_suspended') msg = lang === 'en' ? e.message_en : e.message_ar; } catch {}
+        $('loginErr').textContent = msg;
+        return $('loginErr').classList.remove('hidden');
+    }
     $('loginPass').value = '';
     $('passwordChanged').classList.add('hidden');
     await boot();
@@ -322,7 +355,13 @@ passwordForm.onsubmit = async (event) => {
 async function boot() {
     const me = await api('/api/me');
     meRole = me.role;
-    $('passwordBtn').classList.toggle('hidden', meRole !== 'owner');
+    $('passwordBtn').classList.remove('hidden');
+    $('adminNav').classList.toggle('hidden', meRole !== 'owner');
+    $('adminSection').classList.toggle('hidden', meRole !== 'owner');
+    $('licenseNav').classList.toggle('hidden', meRole !== 'merchant');
+    $('licenseSection').classList.toggle('hidden', meRole !== 'merchant');
+    if (meRole === 'merchant') renderMyLicense(me);
+    if (meRole === 'owner') loadClients();
     const data = await api('/api/brands');
     brands = data.brands;
     const chips = $('brandChips');
@@ -347,7 +386,7 @@ async function addBrand() {
     const name = prompt('اسم البراند الجديد (مثال: مطعم بنجاب):');
     if (!name || !name.trim()) return;
     const r = await api('/api/brands', { method: 'POST', body: JSON.stringify({ name_ar: name.trim() }) });
-    if (!r.brand) return;
+    if (!r.brand) { if (r.error === 'brand_limit_reached') alert(lang === 'en' ? `Your license allows ${r.max_brands} brand(s). Contact us to upgrade.` : `ترخيصك يسمح بـ ${r.max_brands} براند فقط. تواصل معنا للترقية.`); return; }
     await boot();
     selectBrand(r.brand.id);
 }
@@ -760,6 +799,87 @@ $('renameBtn').onclick = async () => {
     await boot();
 };
 
+
+/* ---- Clients & licensing ---- */
+const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const licStateAr = (st) => st === 'active' ? 'نشط' : st === 'suspended' ? 'موقوف' : 'منتهي';
+const fmtDate = (v) => v ? new Date(v).toLocaleDateString(lang === 'en' ? 'en-GB' : 'ar-EG') : 'بدون انتهاء';
+function renderMyLicense(me) {
+    const lic = me.license || {};
+    const terms = `<div class="subh">شروط الاستخدام</div>
+      <div class="mut">هذا الترخيص خاص بالمطعم/العميل المسمى في الحساب فقط. ممنوع إعادة بيع الحساب أو مشاركته أو نقله لطرف آخر، وممنوع استخدام البورتال لمطعم غير المرخص له. يحق لإدارة تحكم إيقاف الترخيص عند المخالفة أو انتهاء مدة الاشتراك.</div>`;
+    $('licenseCard').innerHTML = `
+      <div class="row"><span>المطعم المرخص</span><b>${escHtml(lic.restaurant_name || me.name || '-')}</b></div>
+      <div class="row"><span>حالة الترخيص</span><span class="status lic-${escHtml(lic.state || 'active')}">${licStateAr(lic.state)}</span></div>
+      <div class="row"><span>ينتهي في</span><b>${fmtDate(lic.expires_at)}</b></div>
+      <div class="row"><span>البراندات المسموحة</span><b>${lic.max_brands || 1}</b></div>
+      ${terms}
+      ${me.terms_required ? '<div style="margin-top:12px"><button id="termsAccept">أوافق على شروط الاستخدام</button></div>' : '<div class="mut" style="margin-top:8px">تمت الموافقة على الشروط.</div>'}`;
+    const btn = $('termsAccept');
+    if (btn) btn.onclick = async () => { await api('/api/me/terms', { method: 'POST', body: '{}' }); await boot(); };
+    applyLang();
+}
+async function loadClients() {
+    const box = $('clientList');
+    if (!box) return;
+    const data = await api('/api/admin/merchants');
+    const list = data.merchants || [];
+    if (!list.length) { box.innerHTML = '<div class="mut">لا يوجد عملاء بعد. أنشئ أول عميل من النموذج بالأعلى.</div>'; applyLang(); return; }
+    box.innerHTML = list.map((m) => {
+        const lic = m.license || {};
+        return `<div class="client-row">
+          <div class="row" style="border:0;padding:0"><b>${escHtml(lic.restaurant_name || m.name || m.email)}</b><span class="status lic-${escHtml(lic.state || 'active')}">${licStateAr(lic.state)}</span></div>
+          <div class="mut">المسؤول: ${escHtml(lic.contact_name || m.name || '-')} · الدخول: ${escHtml(m.email)}</div>
+          <div class="mut">ينتهي: ${fmtDate(lic.expires_at)} · البراندات: ${(m.brands || []).map((b) => escHtml(b.name_ar)).join('، ') || '-'} (${(m.brands || []).length}/${lic.max_brands || 1})${lic.notes ? ' · ملاحظات: ' + escHtml(lic.notes) : ''}</div>
+          <div class="acts">
+            ${lic.state === 'suspended'
+              ? `<button class="small onb" data-lic="activate" data-id="${m.id}">إعادة تفعيل</button>`
+              : `<button class="small off" data-lic="suspend" data-id="${m.id}">إيقاف</button>`}
+            <button class="small" data-lic="renew" data-id="${m.id}">تجديد سنة</button>
+            <button class="small ghost" data-lic="reset" data-id="${m.id}">كلمة مرور جديدة</button>
+            <button class="small ghost" data-lic="delete" data-id="${m.id}">حذف العميل</button>
+          </div></div>`;
+    }).join('');
+    box.querySelectorAll('[data-lic]').forEach((btn) => btn.onclick = async () => {
+        const id = btn.dataset.id, act = btn.dataset.lic;
+        if (act === 'delete' && !confirm(lang === 'en' ? 'Delete this client and all their data?' : 'حذف العميل وكل بياناته نهائيًا؟')) return;
+        if (act === 'suspend' && !confirm(lang === 'en' ? 'Suspend this client license?' : 'إيقاف ترخيص هذا العميل؟')) return;
+        let r;
+        if (act === 'delete') r = await api(`/api/admin/merchants/${id}`, { method: 'DELETE' });
+        else if (act === 'reset') r = await api(`/api/admin/merchants/${id}/reset-password`, { method: 'POST', body: '{}' });
+        else r = await api(`/api/admin/merchants/${id}/license`, { method: 'PATCH', body: JSON.stringify(act === 'renew' ? { action: 'renew', days: 365 } : { action: act }) });
+        if (r && r.generated_password) showClientResult(null, r.generated_password);
+        await loadClients();
+    });
+    applyLang();
+}
+function showClientResult(email, password) {
+    const box = $('clResult');
+    box.classList.remove('hidden');
+    box.innerHTML = (email ? `بيانات دخول العميل — بريد: <b dir="ltr">${escHtml(email)}</b><br>` : '')
+      + `كلمة المرور الأولية (تظهر مرة واحدة، سلّمها للعميل): <b dir="ltr">${escHtml(password)}</b>`;
+    applyLang();
+}
+$('clCreate').onclick = async () => {
+    $('clErr').classList.add('hidden');
+    const body = {
+        restaurant_name: $('clRestaurant').value.trim(), contact_name: $('clContact').value.trim(),
+        email: $('clEmail').value.trim().toLowerCase(), password: $('clPassword').value,
+        license_days: Number($('clDays').value), max_brands: Number($('clMaxBrands').value) || 1,
+        notes: $('clNotes').value.trim(),
+    };
+    if (!body.restaurant_name || !body.email) { $('clErr').textContent = 'اسم المطعم وبريد الدخول مطلوبان.'; $('clErr').classList.remove('hidden'); return; }
+    const r = await api('/api/admin/merchants', { method: 'POST', body: JSON.stringify(body) });
+    if (!r.merchant) {
+        $('clErr').textContent = r.error === 'email_exists' ? 'هذا البريد مستخدم من قبل.' : 'تعذر إنشاء العميل. راجع البيانات.';
+        $('clErr').classList.remove('hidden'); return;
+    }
+    if (r.generated_password) showClientResult(r.merchant.email, r.generated_password);
+    else { const box = $('clResult'); box.classList.remove('hidden'); box.textContent = `تم إنشاء العميل ${r.merchant.email} بالترخيص.`; }
+    $('clPassword').value = '';
+    await loadClients();
+};
+
 /* ---- Arabic / English portal ---- */
 const I18N = [
 ['تَحكُّم بوابة التاجر','Tahakkum Merchant Portal'],['تَحكُّم','Tahakkum'],['بوابة التاجر','Merchant Portal'],
@@ -818,10 +938,28 @@ const I18N = [
 ['الحساب يطلب رمز تحقق','Account requires a verification code'],['تعذر الوصول للبوابة','Portal unreachable'],['البوابة رفضت بسبب كثرة المحاولات','Portal rate-limited requests'],
 ['انتهت الجلسة','Session expired'],['رد غير متوقع من البوابة','Unexpected portal response'],['الربط لهذا التطبيق لم يُبنَ بعد','Connector for this app is not built yet'],
 ['البوابة تحجب الخادم، والسحب يتم عبر المتصفح','Portal blocks the server; pulling runs via browser'],['خطأ داخلي في الربط','Internal connector error'],
-['تغيير كلمة مرور المالك','Change owner password'],['سيُطلب منك تسجيل الدخول من جديد بعد حفظ كلمة المرور.','You will need to sign in again after saving.'],
-['كلمة المرور الحالية','Current password'],['كلمة المرور الجديدة (١٦ حرفًا على الأقل)','New password (at least 16 characters)'],['تأكيد كلمة المرور الجديدة','Confirm new password'],
+['تغيير كلمة المرور','Change owner password'],['سيُطلب منك تسجيل الدخول من جديد بعد حفظ كلمة المرور.','You will need to sign in again after saving.'],
+['كلمة المرور الحالية','Current password'],['كلمة المرور الجديدة (١٠ أحرف على الأقل)','New password (at least 16 characters)'],['تأكيد كلمة المرور الجديدة','Confirm new password'],
 ['حفظ كلمة المرور','Save password'],['إلغاء','Cancel'],
 ['تم تغيير كلمة المرور. سجّل دخولك بكلمة المرور الجديدة.','Password changed. Sign in with your new password.'],
+['العملاء والتراخيص','Clients & licenses'],['ترخيصي','My license'],['ترخيصي وشروط الاستخدام','My license & terms'],
+['إنشاء عميل جديد (بيع نسخة مرخصة لمطعم)','Create a client (sell a licensed copy to a restaurant)'],
+['كل عميل له حسابه وبياناته المنفصلة، ولا يقدر يبيع النسخة أو يشاركها. اترك كلمة المرور فاضية وسيتم توليدها وعرضها مرة واحدة.','Each client has a separate account and data and cannot resell or share the copy. Leave the password empty to generate one shown once.'],
+['اسم المطعم','Restaurant name'],['اسم المسؤول','Contact name'],['بريد الدخول','Login email'],['كلمة مرور أولية (اختياري)','Initial password (optional)'],
+['مدة الترخيص','License duration'],['شهر','1 month'],['3 شهور','3 months'],['6 شهور','6 months'],['سنة','1 year'],['سنتين','2 years'],
+['عدد البراندات/الفروع المسموح','Allowed brands/branches'],['ملاحظات','Notes'],['إنشاء العميل والترخيص','Create client & license'],
+['العملاء الحاليون','Current clients'],['لا يوجد عملاء بعد. أنشئ أول عميل من النموذج بالأعلى.','No clients yet. Create the first client above.'],
+['المسؤول:','Contact:'],['الدخول:','Login:'],['ينتهي:','Expires:'],['البراندات:','Brands:'],['ملاحظات:','Notes:'],
+['إعادة تفعيل','Reactivate'],['إيقاف','Suspend'],['تجديد سنة','Renew 1 year'],['كلمة مرور جديدة','New password'],['حذف العميل','Delete client'],
+['المطعم المرخص','Licensed restaurant'],['حالة الترخيص','License status'],['ينتهي في','Expires on'],['البراندات المسموحة','Allowed brands'],
+['شروط الاستخدام','Terms of use'],['أوافق على شروط الاستخدام','I agree to the terms of use'],['تمت الموافقة على الشروط.','Terms accepted.'],
+['هذا الترخيص خاص بالمطعم/العميل المسمى في الحساب فقط. ممنوع إعادة بيع الحساب أو مشاركته أو نقله لطرف آخر، وممنوع استخدام البورتال لمطعم غير المرخص له. يحق لإدارة تحكم إيقاف الترخيص عند المخالفة أو انتهاء مدة الاشتراك.','This license is only for the restaurant/client named on the account. Reselling, sharing or transferring the account is prohibited, as is using the portal for an unlicensed restaurant. Tahakkum may suspend the license for violations or after expiry.'],
+['بدون انتهاء','No expiry'],['موقوف','Suspended'],['منتهي','Expired'],
+['بيانات دخول العميل — بريد:','Client login — email:'],['كلمة المرور الأولية (تظهر مرة واحدة، سلّمها للعميل):','Initial password (shown once, give it to the client):'],
+['اسم المطعم وبريد الدخول مطلوبان.','Restaurant name and login email are required.'],['هذا البريد مستخدم من قبل.','This email is already in use.'],
+['تعذر إنشاء العميل. راجع البيانات.','Could not create the client. Check the details.'],
+['كلمة المرور الجديدة (١٠ أحرف على الأقل)','New password (at least 10 characters)'],
+
 ];
 let lang = localStorage.getItem('tahakkum_lang') || 'ar';
 const origText = new WeakMap();

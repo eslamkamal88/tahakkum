@@ -26,6 +26,24 @@ for (const b of store.find('brands', (x) => x.name_ar === 'اختبار تويو
     store.update('brands', b.id, { name_ar: 'مطعم الفرن الإيطالي', name_en: 'Italian Oven Restaurant' });
     store.insert('audit_log', { actor: 'system', action: 'brand_renamed', brand_id: b.id, to: 'مطعم الفرن الإيطالي' });
 }
+// Clients & licensing migration (2026-12-14): every merchant login is a
+// tenant with one license. Existing merchants are grandfathered as active
+// with no expiry so nobody loses access; the owner's brands/data are
+// untouched. Orphan legacy brands (no tenant) belong to the owner.
+{
+    const owner = store.one('users', (u) => u.role === 'owner');
+    if (owner) for (const b of store.data.brands) if (!b.tenant_id) store.update('brands', b.id, { tenant_id: owner.id });
+    for (const m of store.find('users', (u) => u.role === 'merchant')) {
+        if (!store.one('licenses', (l) => l.tenant_id === m.id)) {
+            store.insert('licenses', {
+                tenant_id: m.id, restaurant_name: m.name || '', contact_name: m.name || '',
+                status: 'active', starts_at: new Date().toISOString(), expires_at: null,
+                max_brands: Math.max(1, store.find('brands', (b) => b.tenant_id === m.id).length),
+                notes: 'grandfathered existing client', terms_accepted_at: null,
+            });
+        }
+    }
+}
 await store.flush();
 const scheduler = startScheduler(store);
 const passwordChanges = new Set();
@@ -50,6 +68,42 @@ function currentUser(req) {
     const session = store.one('sessions', (s) => s.token === token && new Date(s.expires_at) > new Date());
     if (!session) return null;
     return store.one('users', (u) => u.id === session.user_id);
+}
+
+function licenseFor(user) {
+    if (!user || user.role !== 'merchant') return null;
+    return store.one('licenses', (l) => l.tenant_id === user.id);
+}
+function licenseBlock(user) {
+    const lic = licenseFor(user);
+    if (!lic) return null;
+    if (lic.status === 'suspended') return 'license_suspended';
+    if (lic.expires_at && new Date(lic.expires_at) <= new Date()) return 'license_expired';
+    return null;
+}
+function licenseBlockedBody(code, lic) {
+    return {
+        error: code,
+        message_ar: code === 'license_expired'
+            ? 'انتهى ترخيص حسابك في تحكم. تواصل معنا لتجديد الاشتراك واستعادة الدخول.'
+            : 'تم إيقاف ترخيص حسابك في تحكم مؤقتًا. تواصل معنا لمعرفة السبب وإعادة التفعيل.',
+        message_en: code === 'license_expired'
+            ? 'Your Tahakkum license has expired. Contact us to renew and restore access.'
+            : 'Your Tahakkum license is currently suspended. Contact us to reactivate it.',
+        expires_at: lic ? lic.expires_at : null,
+    };
+}
+function publicLicense(lic) {
+    if (!lic) return null;
+    const { id, tenant_id, ...rest } = lic;
+    return { ...rest, state: lic.status === 'suspended' ? 'suspended'
+        : (lic.expires_at && new Date(lic.expires_at) <= new Date() ? 'expired' : 'active') };
+}
+function brandTenantBlocked(brandId) {
+    const b = store.one('brands', (x) => x.id === brandId);
+    if (!b) return false;
+    const tenant = store.one('users', (u) => u.id === b.tenant_id);
+    return !!licenseBlock(tenant);
 }
 
 function send(res, code, body, headers = {}) {
@@ -350,6 +404,8 @@ const server = http.createServer(async (req, res) => {
             const { email, password } = await readBody(req);
             const u = store.one('users', (x) => x.email === String(email || '').toLowerCase());
             if (!u || passwordChanges.has(u.id) || !verifyPassword(password || '', u.password_hash)) return send(res, 401, { error: 'invalid_credentials' });
+            const block = licenseBlock(u);
+            if (block) return send(res, 403, licenseBlockedBody(block, licenseFor(u)));
             const token = randomToken();
             store.insert('sessions', { token, user_id: u.id, expires_at: new Date(Date.now() + 30 * 86400000).toISOString() });
             await store.flush();
@@ -403,6 +459,7 @@ const server = http.createServer(async (req, res) => {
                 if (brandIds.length === 1) acc = jzAccounts.find((x) => x.brand_id === brandIds[0]);
             }
             if (!acc) return send(res, 409, { error: 'ambiguous_brand', hint: 'set webhook_branch_id on the Jahez platform account' });
+            if (brandTenantBlocked(acc.brand_id)) return send(res, 403, { error: 'license_inactive' });
             // Real data wins: once Jahez pushes a real order, drop the demo
             // orders for this brand+platform so the dashboard stops mixing.
             store.remove('orders', (o) => o.brand_id === acc.brand_id && o.platform === 'jahez' && o.demo);
@@ -459,6 +516,7 @@ const server = http.createServer(async (req, res) => {
             const brandIds = [...new Set(jzAccounts.map((x) => x.brand_id))];
             if (brandIds.length !== 1) return send(res, 409, { error: 'ambiguous_brand', hint: 'exactly one brand must have a Jahez account' }, cors);
             const acc = jzAccounts.find((x) => x.brand_id === brandIds[0]);
+            if (brandTenantBlocked(acc.brand_id)) return send(res, 403, { error: 'license_inactive' }, cors);
             let created = 0, updated = 0, skipped = 0;
             store.remove('orders', (o) => o.brand_id === acc.brand_id && o.platform === 'jahez' && o.demo);
             for (const raw of rows) {
@@ -494,7 +552,7 @@ const server = http.createServer(async (req, res) => {
             const t = importTokenOk(req);
             if (t === 'unconfigured') return send(res, 503, { error: 'import_not_configured' });
             if (t !== 'ok') return send(res, 401, { error: 'invalid_token' });
-            const pending = store.find('pull_requests', (p) => p.status === 'pending')
+            const pending = store.find('pull_requests', (p) => p.status === 'pending' && !brandTenantBlocked(p.brand_id))
                 .sort((a, b) => String(a.requested_at).localeCompare(String(b.requested_at)))[0] || null;
             return send(res, 200, { pending });
         }
@@ -522,10 +580,12 @@ const server = http.createServer(async (req, res) => {
             return send(res, 404, { error: 'not_found' });
         }
         if (!user) return send(res, 401, { error: 'auth_required' });
+        const sessionBlock = licenseBlock(user);
+        if (sessionBlock) return send(res, 403, licenseBlockedBody(sessionBlock, licenseFor(user)));
 
         if (url.pathname === '/api/me/password' && req.method === 'POST') {
             const headers = { 'cache-control': 'no-store' };
-            if (user.role !== 'owner' || !sameOrigin(req)) return send(res, 403, { error: 'forbidden' }, headers);
+            if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden' }, headers);
             if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
                 return send(res, 415, { error: 'json_required' }, headers);
             }
@@ -533,7 +593,7 @@ const server = http.createServer(async (req, res) => {
             try { body = await readBody(req); } catch { return send(res, 400, { error: 'bad_json' }, headers); }
             const { currentPassword, newPassword } = body || {};
             if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' ||
-                currentPassword.length > 256 || newPassword.length < 16 || newPassword.length > 128 ||
+                currentPassword.length > 256 || newPassword.length < (user.role === 'owner' ? 16 : 10) || newPassword.length > 128 ||
                 currentPassword === newPassword) {
                 return send(res, 400, { error: 'invalid_password' }, headers);
             }
@@ -560,35 +620,121 @@ const server = http.createServer(async (req, res) => {
             return send(res, 200, { ok: true }, { ...headers, 'set-cookie': 'th_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax' });
         }
 
-        if (url.pathname === '/api/me') return send(res, 200, { email: user.email, role: user.role, name: user.name });
+        if (url.pathname === '/api/me') {
+            const lic = licenseFor(user);
+            return send(res, 200, {
+                email: user.email, role: user.role, name: user.name,
+                license: publicLicense(lic),
+                terms_required: user.role === 'merchant' && !(lic && lic.terms_accepted_at),
+            });
+        }
+        if (url.pathname === '/api/me/terms' && req.method === 'POST') {
+            const lic = licenseFor(user);
+            if (!lic) return send(res, 400, { error: 'no_license' });
+            if (!lic.terms_accepted_at) {
+                store.update('licenses', lic.id, { terms_accepted_at: new Date().toISOString() });
+                store.insert('audit_log', { actor: user.email, action: 'terms_accepted', tenant_id: user.id });
+                await store.flush();
+            }
+            return send(res, 200, { ok: true, license: publicLicense(store.one('licenses', (l) => l.id === lic.id)) });
+        }
 
         if (url.pathname === '/api/brands' && req.method === 'GET') {
-            const brands = user.role === 'owner' ? store.data.brands : store.find('brands', (b) => b.tenant_id === user.id);
+            const brands = store.find('brands', (b) => b.tenant_id === user.id);
             return send(res, 200, { brands });
         }
 
-        // Merchant onboarding: owner creates a merchant login tied to a new brand.
+        // Client onboarding (owner sells a licensed portal per restaurant):
+        // creates the tenant login, its license and its first brand. The
+        // initial password is owner-chosen or generated and returned ONCE.
         if (url.pathname === '/api/admin/merchants' && req.method === 'POST' && user.role === 'owner') {
-            const { email, password, name, brand_ar, brand_en } = await readBody(req);
-            if (!email || !password || String(password).length < 8) return send(res, 400, { error: 'email_and_password_min8_required' });
-            if (store.one('users', (u) => u.email === String(email).toLowerCase())) return send(res, 409, { error: 'email_exists' });
-            const merchant = store.insert('users', { email: String(email).toLowerCase(), password_hash: hashPassword(password), role: 'merchant', name: name || '' });
-            const brand = store.insert('brands', { key: 'brand_' + merchant.id.slice(-6), name_ar: brand_ar || (name || 'براند'), name_en: brand_en || (name || 'Brand'), factor: 1, tenant_id: merchant.id });
-            store.insert('audit_log', { actor: user.email, action: 'merchant_created', merchant: merchant.email, brand_id: brand.id });
+            const body = await readBody(req);
+            const email = String(body.email || '').trim().toLowerCase();
+            if (!email || !/^[^\s@]+@[^\s@]+$/.test(email)) return send(res, 400, { error: 'valid_email_required' });
+            if (store.one('users', (u) => u.email === email)) return send(res, 409, { error: 'email_exists' });
+            let password = body.password ? String(body.password) : '';
+            let generated = false;
+            if (!password) { password = randomToken().replace(/[^a-zA-Z0-9]/g, '').slice(0, 14); generated = true; }
+            if (password.length < 8) return send(res, 400, { error: 'password_min8_required' });
+            const days = body.license_days === undefined ? 365 : Number(body.license_days);
+            if (!Number.isFinite(days) || days < 1 || days > 3650) return send(res, 400, { error: 'bad_license_days' });
+            const maxBrands = Math.min(100, Math.max(1, Number(body.max_brands) || 1));
+            const restaurant = String(body.restaurant_name || body.brand_ar || body.name || '').trim().slice(0, 120);
+            const merchant = store.insert('users', { email, password_hash: hashPassword(password), role: 'merchant', name: String(body.contact_name || body.name || '').trim().slice(0, 120) });
+            const license = store.insert('licenses', {
+                tenant_id: merchant.id, restaurant_name: restaurant,
+                contact_name: merchant.name, status: 'active',
+                starts_at: new Date().toISOString(),
+                expires_at: body.expires_at ? new Date(body.expires_at).toISOString() : new Date(Date.now() + days * 86400000).toISOString(),
+                max_brands: maxBrands, notes: String(body.notes || '').slice(0, 500), terms_accepted_at: null,
+            });
+            const brand = store.insert('brands', { key: 'brand_' + merchant.id.slice(-6), name_ar: body.brand_ar || restaurant || 'براند', name_en: body.brand_en || restaurant || 'Brand', factor: 1, tenant_id: merchant.id });
+            store.insert('audit_log', { actor: user.email, action: 'client_created', merchant: merchant.email, brand_id: brand.id, expires_at: license.expires_at, max_brands: maxBrands });
             await store.flush();
-            return send(res, 200, { merchant: { id: merchant.id, email: merchant.email, role: 'merchant' }, brand });
+            return send(res, 200, {
+                merchant: { id: merchant.id, email: merchant.email, role: 'merchant', name: merchant.name },
+                brand, license: publicLicense(license),
+                ...(generated ? { generated_password: password } : {}),
+            });
         }
 
-        // Owner-only: list merchant logins (no password hashes) with their brands.
+        // Owner-only: list clients with license state and their brands.
         if (url.pathname === '/api/admin/merchants' && req.method === 'GET' && user.role === 'owner') {
             const merchants = store.find('users', (u) => u.role === 'merchant').map((m) => ({
                 id: m.id, email: m.email, name: m.name || '',
+                license: publicLicense(licenseFor(m)),
                 brands: store.find('brands', (b) => b.tenant_id === m.id).map((b) => ({ id: b.id, name_ar: b.name_ar, name_en: b.name_en })),
             }));
             return send(res, 200, { merchants });
         }
 
-        // Owner-only: remove a merchant login, its brands and everything tied to them.
+        // Owner-only: suspend / reactivate / renew / edit a client license.
+        const licMatch = url.pathname.match(/^\/api\/admin\/merchants\/([^/]+)\/license$/);
+        if (licMatch && req.method === 'PATCH' && user.role === 'owner') {
+            const merchant = store.one('users', (u) => u.id === licMatch[1] && u.role === 'merchant');
+            if (!merchant) return send(res, 404, { error: 'not_found' });
+            let lic = licenseFor(merchant);
+            if (!lic) lic = store.insert('licenses', { tenant_id: merchant.id, restaurant_name: merchant.name || '', contact_name: merchant.name || '', status: 'active', starts_at: new Date().toISOString(), expires_at: null, max_brands: 1, notes: '', terms_accepted_at: null });
+            const body = await readBody(req);
+            const patch = {};
+            if (body.action === 'suspend') patch.status = 'suspended';
+            else if (body.action === 'activate') patch.status = 'active';
+            else if (body.action === 'renew') {
+                const days = Number(body.days) || 365;
+                if (!Number.isFinite(days) || days < 1 || days > 3650) return send(res, 400, { error: 'bad_license_days' });
+                const base = lic.expires_at && new Date(lic.expires_at) > new Date() ? new Date(lic.expires_at).getTime() : Date.now();
+                patch.expires_at = new Date(base + days * 86400000).toISOString();
+                patch.status = 'active';
+            }
+            if (body.expires_at !== undefined) patch.expires_at = body.expires_at ? new Date(body.expires_at).toISOString() : null;
+            if (body.max_brands !== undefined) patch.max_brands = Math.min(100, Math.max(1, Number(body.max_brands) || 1));
+            if (body.notes !== undefined) patch.notes = String(body.notes).slice(0, 500);
+            if (body.restaurant_name !== undefined) patch.restaurant_name = String(body.restaurant_name).slice(0, 120);
+            if (body.contact_name !== undefined) { patch.contact_name = String(body.contact_name).slice(0, 120); store.update('users', merchant.id, { name: patch.contact_name }); }
+            if (!Object.keys(patch).length) return send(res, 400, { error: 'nothing_to_update' });
+            store.update('licenses', lic.id, patch);
+            if (patch.status === 'suspended') store.remove('sessions', (x) => x.user_id === merchant.id);
+            store.insert('audit_log', { actor: user.email, action: 'license_' + (body.action || 'updated'), merchant: merchant.email, patch: { ...patch, notes: undefined } });
+            await store.flush();
+            return send(res, 200, { ok: true, license: publicLicense(store.one('licenses', (l) => l.id === lic.id)) });
+        }
+
+        // Owner-only: reset a client password (returned once, sessions revoked).
+        const resetMatch = url.pathname.match(/^\/api\/admin\/merchants\/([^/]+)\/reset-password$/);
+        if (resetMatch && req.method === 'POST' && user.role === 'owner') {
+            const merchant = store.one('users', (u) => u.id === resetMatch[1] && u.role === 'merchant');
+            if (!merchant) return send(res, 404, { error: 'not_found' });
+            const body = await readBody(req).catch(() => ({}));
+            const password = body && body.password ? String(body.password) : randomToken().replace(/[^a-zA-Z0-9]/g, '').slice(0, 14);
+            if (password.length < 8) return send(res, 400, { error: 'password_min8_required' });
+            store.update('users', merchant.id, { password_hash: hashPassword(password) });
+            store.remove('sessions', (x) => x.user_id === merchant.id);
+            store.insert('audit_log', { actor: user.email, action: 'client_password_reset', merchant: merchant.email });
+            await store.flush();
+            return send(res, 200, { ok: true, generated_password: password });
+        }
+
+        // Owner-only: remove a client login, its license, brands and tied data.
         const delMerchMatch = url.pathname.match(/^\/api\/admin\/merchants\/([^/]+)$/);
         if (delMerchMatch && req.method === 'DELETE' && user.role === 'owner') {
             const merchant = store.one('users', (u) => u.id === delMerchMatch[1] && u.role === 'merchant');
@@ -603,13 +749,14 @@ const server = http.createServer(async (req, res) => {
                 menu_items: count('menu_items'), offers: count('offers'), payouts: count('payouts'), ratings: count('ratings'),
                 sync_jobs: count('sync_jobs'), reports: count('reports'),
             };
-            for (const col of ['platform_accounts', 'orders', 'order_items', 'menu_items', 'offers', 'payouts', 'ratings', 'sync_jobs', 'reports']) {
+            for (const col of ['platform_accounts', 'orders', 'order_items', 'menu_items', 'offers', 'payouts', 'ratings', 'sync_jobs', 'reports', 'pull_requests']) {
                 store.remove(col, (x) => brandIds.has(x.brand_id));
             }
             store.remove('brands', (b) => brandIds.has(b.id));
-            store.remove('sessions', (s) => s.user_id === merchant.id);
+            store.remove('licenses', (l) => l.tenant_id === merchant.id);
+            store.remove('sessions', (x) => x.user_id === merchant.id);
             store.remove('users', (u) => u.id === merchant.id);
-            store.insert('audit_log', { actor: user.email, action: 'merchant_removed', merchant: merchant.email, brands: removed.brands });
+            store.insert('audit_log', { actor: user.email, action: 'client_removed', merchant: merchant.email, brands: removed.brands });
             await store.flush();
             return send(res, 200, { ok: true, removed });
         }
@@ -618,6 +765,11 @@ const server = http.createServer(async (req, res) => {
         if (url.pathname === '/api/brands' && req.method === 'POST') {
             const { name_ar, name_en } = await readBody(req);
             if (!name_ar && !name_en) return send(res, 400, { error: 'name_required' });
+            if (user.role === 'merchant') {
+                const lic = licenseFor(user);
+                const mine = store.find('brands', (b) => b.tenant_id === user.id).length;
+                if (lic && mine >= (lic.max_brands || 1)) return send(res, 403, { error: 'brand_limit_reached', max_brands: lic.max_brands || 1 });
+            }
             const brand = store.insert('brands', {
                 key: 'brand_' + randomToken().slice(0, 8),
                 name_ar: name_ar || name_en, name_en: name_en || name_ar,
