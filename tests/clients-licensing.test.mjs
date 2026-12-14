@@ -45,7 +45,32 @@ try {
     const owner = await login('owner@test.local', 'owner-test-password-123');
     assert.equal(owner.status, 200, 'owner login');
     const ownerBrands = await req('GET', '/api/brands', { cookie: owner.cookie });
-    assert.ok(ownerBrands.json.brands.length >= 2, 'owner demo brands exist');
+    assert.equal(ownerBrands.json.brands.length, 0, 'owner page/API has no brands');
+    const ownerCreateBrand = await req('POST', '/api/brands', { cookie: owner.cookie, body: { name_ar: 'براند مالك' } });
+    assert.equal(ownerCreateBrand.status, 403, 'owner cannot create brands');
+    assert.equal(ownerCreateBrand.json.error, 'owner_admin_only');
+
+    // Legacy owner brands are preserved under the internal archive client.
+    const initialList = await req('GET', '/api/admin/merchants', { cookie: owner.cookie });
+    const archive = initialList.json.merchants.find((m) => m.internal_archive);
+    assert.ok(archive, 'internal archive client exists');
+    assert.ok(archive.brands.length >= 2, 'legacy brands preserved in archive');
+    assert.equal(archive.license.state, 'active');
+    assert.equal(archive.license.expires_at, null, 'archive license never expires');
+    const ownerArchiveDash = await req('GET', `/api/brands/${archive.brands[0].id}/dashboard`, { cookie: owner.cookie });
+    assert.equal(ownerArchiveDash.status, 403, 'owner cannot open brand dashboards directly');
+    const archiveSuspend = await req('PATCH', `/api/admin/merchants/${archive.id}/license`, { cookie: owner.cookie, body: { action: 'suspend' } });
+    assert.equal(archiveSuspend.status, 403, 'archive cannot be suspended');
+    const archiveDelete = await req('DELETE', `/api/admin/merchants/${archive.id}`, { cookie: owner.cookie });
+    assert.equal(archiveDelete.status, 403, 'archive cannot be deleted');
+    const archiveReset = await req('POST', `/api/admin/merchants/${archive.id}/reset-password`, { cookie: owner.cookie, body: {} });
+    assert.equal(archiveReset.status, 200, 'owner can reset archive password to access saved data');
+    const archiveLogin = await login(archive.email, archiveReset.json.generated_password);
+    assert.equal(archiveLogin.status, 200, 'archive login');
+    const archiveBrands = await req('GET', '/api/brands', { cookie: archiveLogin.cookie });
+    assert.equal(archiveBrands.json.brands.length, archive.brands.length, 'archive sees preserved brands');
+    const archiveDash = await req('GET', `/api/brands/${archive.brands[0].id}/dashboard`, { cookie: archiveLogin.cookie });
+    assert.equal(archiveDash.status, 200, 'archive dashboard preserved');
 
     // Create two clients; second gets a generated password.
     const c1 = await req('POST', '/api/admin/merchants', { cookie: owner.cookie, body: {
@@ -79,8 +104,7 @@ try {
     assert.equal(cross.status, 403, 'cross-tenant dashboard forbidden');
     const crossInv = await req('GET', `/api/brands/${b1.json.brands[0].id}/invoices`, { cookie: l2.cookie });
     assert.equal(crossInv.status, 403, 'cross-tenant invoices forbidden');
-    const ownerBrandIds = new Set(ownerBrands.json.brands.map((b) => b.id));
-    assert.ok(!ownerBrandIds.has(b1.json.brands[0].id), 'owner list excludes client brands');
+    assert.ok(!archive.brands.some((b) => b.id === b1.json.brands[0].id), 'archive excludes buyer brands');
 
     // Brand limit enforced (client1 max 1).
     const over = await req('POST', '/api/brands', { cookie: l1.cookie, body: { name_ar: 'فرع إضافي' } });
@@ -128,12 +152,16 @@ try {
     const back2 = await login('client1@test.local', 'client-one-new-pass');
     assert.equal(back2.status, 200, 'renewed login');
 
-    // Owner client list shows both with license state; owner data intact.
+    // Owner buyer list shows both purchasers with license state/expiry,
+    // separate from the internal archive; owner still has no brands.
     const list = await req('GET', '/api/admin/merchants', { cookie: owner.cookie });
-    assert.equal(list.json.merchants.length, 2);
-    assert.ok(list.json.merchants.every((m) => m.license && m.brands.length === 1));
+    const buyers = list.json.merchants.filter((m) => !m.internal_archive);
+    assert.equal(buyers.length, 2, 'two buying restaurants listed');
+    assert.ok(buyers.every((m) => m.license && m.license.state && 'expires_at' in m.license && m.brands.length === 1));
+    assert.ok(buyers.some((m) => m.license.restaurant_name === 'مطعم العميل الأول'), 'buyer restaurant name listed');
+    assert.ok(list.json.merchants.some((m) => m.internal_archive && m.brands.length >= 2), 'archive preserved separately');
     const ownerBrandsAfter = await req('GET', '/api/brands', { cookie: owner.cookie });
-    assert.equal(ownerBrandsAfter.json.brands.length, ownerBrands.json.brands.length, 'owner brands unchanged');
+    assert.equal(ownerBrandsAfter.json.brands.length, 0, 'owner still has no brands');
 
     console.log('clients-licensing: all assertions passed');
 } finally {
