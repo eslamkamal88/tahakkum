@@ -588,6 +588,10 @@ function renderAppSections(d, accounts) {
         const items = menu.filter((m) => m.platform === p);
         const card = document.createElement('div');
         card.className = 'card';
+        const supported = ['toyou','hungerstation','jahez'].includes(p);
+        const supportNote = supported
+            ? '<div class="mut">السحب من بوابة هذا التطبيق مفعّل فعليًا ببيانات حساب مطعمك.</div>'
+            : '<div class="warnnote">ربط هذا التطبيق قيد التطوير: يمكنك حفظ بيانات الدخول مشفرة الآن، لكن سحب البيانات منه غير مفعّل بعد ولن تظهر أرقام منه حتى يكتمل الربط.</div>';
         let credHtml;
         if (acc) {
             credHtml = `<span class="status ${acc.status}">${STATUS_AR[acc.status] || acc.status}</span> <span class="mut">${acc.username}</span>`;
@@ -601,7 +605,15 @@ function renderAppSections(d, accounts) {
         card.innerHTML = `
             <div class="apphead"><b>${ar}</b>${v.demo ? '<span class="demobadge">تجريبي</span>' : ''}${acc ? credHtml : ''}<span class="spacer" style="flex:1"></span></div>
             ${acc ? '' : credHtml}
-            ${acc ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${syncInfo(acc)}<button class="small" data-pull="${acc.id}" ${acc.pending_pull ? "disabled" : ""}>سحب الطلبات الآن</button></div>` : ''}
+            ${supportNote}
+            ${acc ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${syncInfo(acc)}<button class="small" data-pull="${acc.id}" ${acc.pending_pull ? "disabled" : ""}>سحب الطلبات الآن</button><button class="small ghost" data-unlink="${acc.id}">إلغاء الربط</button></div>
+            <details style="margin-top:8px"><summary style="cursor:pointer">تحديث بيانات الدخول</summary>
+              <div class="inlineform" style="grid-template-columns:1fr 1fr auto;margin-top:8px">
+                <div><label>اسم المستخدم</label><input id="u-${p}" autocomplete="off"></div>
+                <div><label>كلمة المرور</label><input id="p-${p}" type="password" autocomplete="off"></div>
+                <button class="small" data-p="${p}">تحديث الربط</button></div>
+              <div class="mut">كلمة المرور تُحفظ مشفرة ولا تظهر بعد الحفظ.</div>
+            </details>` : ''}
             ${v.demo_orders ? `<div class="mut">يوجد ${v.demo_orders} طلب تجريبي اليوم بقيمة ${v.demo_gross.toLocaleString('en-US')} ر.س غير محسوب في أرقام هذه البطاقة.</div>` : ''}
             <div class="ministats">
                 <div><b>${v.orders}</b>الطلبات المكتملة اليوم</div>
@@ -628,6 +640,13 @@ function renderAppSections(d, accounts) {
         for (const m of items) list.appendChild(menuRow(m));
         const addBtn = card.querySelector('button[data-add]');
         addBtn.onclick = () => addProduct(p);
+        card.querySelectorAll('button[data-p]').forEach((b) => b.onclick = () => connect(b.dataset.p));
+        const unlinkBtn = card.querySelector('button[data-unlink]');
+        if (unlinkBtn) unlinkBtn.onclick = async () => {
+            if (!confirm(lang === 'en' ? 'Unlink this app and delete its saved credentials? Past orders stay.' : 'إلغاء ربط هذا التطبيق وحذف بيانات دخوله المحفوظة؟ الطلبات السابقة تبقى.')) return;
+            await api(`/api/brands/${currentBrand}/platform-accounts/${unlinkBtn.dataset.unlink}`, { method: 'DELETE' });
+            selectBrand(currentBrand);
+        };
         const pullBtn = card.querySelector('button[data-pull]');
         if (pullBtn) pullBtn.onclick = () => pullNow(pullBtn.dataset.pull, pullBtn);
         const connBtn = card.querySelector('button[data-p]');
@@ -971,7 +990,7 @@ const I18N = [
 ['حقيقي (لا طلبات في الفترة)','Real (no orders in period)'],['حقيقي','Real'],['تجريبي','Demo'],['غير مربوط','Not connected'],['مربوط ولا يسحب بيانات','Connected, not pulling data'],
 ['نشط','Active'],['قيد الربط','Linking'],['يحتاج إعداد','Needs setup'],['يحتاج رمز تحقق','Needs verification code'],['متوقف','Stopped'],
 ['آخر مزامنة:','Last sync:'],['لم تتم مزامنة بعد','No sync yet'],['تم سحب','Pulled'],['طلب سحب جاري التنفيذ...','Pull request in progress...'],
-['سحب الطلبات الآن','Pull orders now'],['اسم المستخدم','Username'],['ربط','Connect'],
+['سحب الطلبات الآن','Pull orders now'],['إلغاء الربط','Unlink'],['تحديث بيانات الدخول','Update login credentials'],['تحديث الربط','Update link'],['كلمة المرور تُحفظ مشفرة ولا تظهر بعد الحفظ.','The password is stored encrypted and never shown after saving.'],['السحب من بوابة هذا التطبيق مفعّل فعليًا ببيانات حساب مطعمك.','Pulling from this app portal is actually enabled with your restaurant account credentials.'],['ربط هذا التطبيق قيد التطوير: يمكنك حفظ بيانات الدخول مشفرة الآن، لكن سحب البيانات منه غير مفعّل بعد ولن تظهر أرقام منه حتى يكتمل الربط.','This app connector is under development: you can save credentials encrypted now, but data pulling is not enabled yet and no figures will appear until it is complete.'],['اسم المستخدم','Username'],['ربط','Connect'],
 ['بيانات الربط تُحفظ مشفرة (AES-256-GCM) على الخادم، ولا تظهر أبدا في الواجهة أو الردود؛ تُستخدم فقط لسحب طلباتك من بوابة التطبيق.','Link credentials are stored encrypted (AES-256-GCM) on the server and never shown in the interface or responses; they are only used to pull your orders from the app portal.'],
 ['قبل النسبة','Before commission'],['ملغي اليوم:','Cancelled today:'],['من','of'],['غير محسوب في مبيعات اليوم.','excluded from today sales.'],
 ['مبيعات آخر 7 أيام:','Last 7 days sales:'],['الطلبات الملغاة (آخر 6 شهور)','Cancelled orders (last 6 months)'],

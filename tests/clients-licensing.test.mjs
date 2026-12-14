@@ -164,6 +164,36 @@ try {
     const ownerBrandsAfter = await req('GET', '/api/brands', { cookie: owner.cookie });
     assert.equal(ownerBrandsAfter.json.brands.length, 0, 'owner still has no brands');
 
+    // App credential linking: each client links own platform accounts,
+    // passwords never returned, cross-tenant access forbidden, update
+    // replaces, unlink deletes credentials, stub apps are honest.
+    const brand1 = b1.json.brands[0].id, brand2 = b2.json.brands[0].id;
+    const link1 = await req('POST', `/api/brands/${brand1}/platform-accounts`, { cookie: back2.cookie, body: { platform: 'keeta', username: 'rest1@keeta', password: 'keeta-secret-1' } });
+    assert.equal(link1.status, 200, 'client1 links keeta');
+    assert.equal(link1.json.account.connector_supported, false, 'keeta honestly not supported yet');
+    assert.ok(!JSON.stringify(link1.json).includes('keeta-secret-1'), 'password not returned on link');
+    const link2 = await req('POST', `/api/brands/${brand2}/platform-accounts`, { cookie: l2.cookie, body: { platform: 'keeta', username: 'rest2@keeta', password: 'keeta-secret-2' } });
+    assert.equal(link2.status, 200, 'client2 links keeta');
+    const accs1 = await req('GET', `/api/brands/${brand1}/platform-accounts`, { cookie: back2.cookie });
+    assert.equal(accs1.json.accounts.length, 1);
+    assert.ok(!JSON.stringify(accs1.json).includes('keeta-secret'), 'passwords never listed');
+    assert.ok(!JSON.stringify(accs1.json).includes('rest2'), 'client1 cannot see client2 account');
+    const crossAcc = await req('GET', `/api/brands/${brand2}/platform-accounts`, { cookie: back2.cookie });
+    assert.equal(crossAcc.status, 403, 'cross-tenant accounts forbidden');
+    const ownerAcc = await req('GET', `/api/brands/${brand1}/platform-accounts`, { cookie: owner.cookie });
+    assert.equal(ownerAcc.status, 403, 'owner cannot see client credentials');
+    const upd = await req('POST', `/api/brands/${brand1}/platform-accounts`, { cookie: back2.cookie, body: { platform: 'keeta', username: 'rest1-new@keeta', password: 'keeta-secret-3' } });
+    assert.equal(upd.status, 200, 'update credentials');
+    const accs1b = await req('GET', `/api/brands/${brand1}/platform-accounts`, { cookie: back2.cookie });
+    assert.equal(accs1b.json.accounts.length, 1, 'update does not duplicate account');
+    assert.ok(!JSON.stringify(accs1b.json).includes('keeta-secret-3'), 'updated password hidden');
+    const unlink = await req('DELETE', `/api/brands/${brand1}/platform-accounts/${accs1b.json.accounts[0].id}`, { cookie: back2.cookie });
+    assert.equal(unlink.status, 200, 'unlink works');
+    const accs1c = await req('GET', `/api/brands/${brand1}/platform-accounts`, { cookie: back2.cookie });
+    assert.equal(accs1c.json.accounts.length, 0, 'credentials deleted after unlink');
+    const accs2 = await req('GET', `/api/brands/${brand2}/platform-accounts`, { cookie: l2.cookie });
+    assert.equal(accs2.json.accounts.length, 1, 'client2 link untouched by client1 unlink');
+
     console.log('clients-licensing: all assertions passed');
 } finally {
     server.kill('SIGTERM');
