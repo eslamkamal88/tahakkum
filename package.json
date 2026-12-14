@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "seed": "node src/seed.js"
+    "seed": "node src/seed.js",
+    "test": "node tests/clients-licensing.test.mjs"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
