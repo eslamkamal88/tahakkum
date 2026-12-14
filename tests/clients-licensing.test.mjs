@@ -14,12 +14,29 @@ const env = {
     OWNER_EMAIL: 'owner@test.local', OWNER_PASSWORD: 'owner-test-password-123',
     MASTER_KEY: 'a'.repeat(64),
 };
-delete env.TURSO_URL; delete env.TURSO_TOKEN;
+delete env.TURSO_URL; delete env.TURSO_TOKEN; delete env.OWNER_PASSWORD_RESET;
 
-const server = spawn('node', ['src/server.js'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+let server;
 let log = '';
-server.stdout.on('data', (d) => { log += d; });
-server.stderr.on('data', (d) => { log += d; });
+function startServer(extraEnv = {}) {
+    server = spawn('node', ['src/server.js'], { env: { ...env, ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'] });
+    server.stdout.on('data', (d) => { log += d; });
+    server.stderr.on('data', (d) => { log += d; });
+}
+async function waitForServer() {
+    for (let i = 0; i < 50; i++) {
+        try { const h = await fetch(base + '/health'); if (h.ok) return; } catch {}
+        await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error('server did not start: ' + log.slice(-1000));
+}
+async function stopServer() {
+    if (!server || server.exitCode !== null) return;
+    const exited = new Promise((r) => server.once('exit', r));
+    server.kill('SIGTERM');
+    await exited;
+}
+startServer();
 
 async function req(method, p, { cookie, body } = {}) {
     const r = await fetch(base + p, {
@@ -38,10 +55,7 @@ async function login(email, password) {
 }
 
 try {
-    for (let i = 0; i < 50; i++) {
-        try { const h = await fetch(base + '/health'); if (h.ok) break; } catch {}
-        await new Promise((r) => setTimeout(r, 200));
-    }
+    await waitForServer();
     const owner = await login('owner@test.local', 'owner-test-password-123');
     assert.equal(owner.status, 200, 'owner login');
     const ownerBrands = await req('GET', '/api/brands', { cookie: owner.cookie });
@@ -194,9 +208,22 @@ try {
     const accs2 = await req('GET', `/api/brands/${brand2}/platform-accounts`, { cookie: l2.cookie });
     assert.equal(accs2.json.accounts.length, 1, 'client2 link untouched by client1 unlink');
 
+    // Owner password reset via env: reboot on the same DB with
+    // OWNER_PASSWORD_RESET; new password works, old one fails, and the
+    // reset value never appears in the server log.
+    await stopServer();
+    const resetPassword = 'owner-reset-password-456';
+    startServer({ OWNER_PASSWORD_RESET: resetPassword });
+    await waitForServer();
+    const ownerOld = await login('owner@test.local', 'owner-test-password-123');
+    assert.equal(ownerOld.status, 401, 'old owner password rejected after reset');
+    const ownerNew = await login('owner@test.local', resetPassword);
+    assert.equal(ownerNew.status, 200, 'new owner password accepted after reset');
+    assert.ok(!log.includes(resetPassword), 'reset password never logged');
+
     console.log('clients-licensing: all assertions passed');
 } finally {
-    server.kill('SIGTERM');
+    await stopServer();
     fs.rmSync(dataDir, { recursive: true, force: true });
     if (process.exitCode) console.error(log.slice(-2000));
 }

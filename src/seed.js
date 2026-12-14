@@ -2,6 +2,8 @@
 // Run once: MASTER_KEY=... node src/seed.js
 // Owner credentials come from env OWNER_EMAIL / OWNER_PASSWORD, or are
 // generated once and printed (store them safely, they print only once).
+// Setting OWNER_PASSWORD_RESET resets the owner password on boot; its value
+// is never logged. Remove it from the environment after the reset boot.
 import { Store } from './store.js';
 import { hashPassword, randomToken } from './vault.js';
 
@@ -9,12 +11,17 @@ const PLATFORMS = ['hungerstation', 'jahez', 'toyou', 'keeta', 'ninja', 'chefz']
 
 export async function seed(store, { quiet } = {}) {
     const email = process.env.OWNER_EMAIL || 'owner@tahakkum.app';
-    let password = process.env.OWNER_PASSWORD;
+    const resetPassword = process.env.OWNER_PASSWORD_RESET;
+    let password = resetPassword || process.env.OWNER_PASSWORD;
     const existing = store.one('users', (u) => u.email === email);
     if (!existing) {
         if (!password) password = randomToken().slice(0, 14);
         store.insert('users', { email, password_hash: hashPassword(password), role: 'owner', name: 'Owner' });
-        if (!quiet) console.log(`[seed] owner created: ${email} / ${password}`);
+        if (!quiet && !resetPassword) console.log(`[seed] owner created: ${email} / ${password}`);
+        if (!quiet && resetPassword) console.log('[seed] owner created with reset password');
+    } else if (resetPassword) {
+        store.update('users', existing.id, { password_hash: hashPassword(resetPassword), role: 'owner' });
+        if (!quiet) console.log('[seed] owner password reset applied');
     }
     const owner = store.one('users', (u) => u.email === email);
     // Note: 'bunjab' was removed at the owner's request (Dec 7 2026); do not re-add
