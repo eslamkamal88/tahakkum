@@ -262,7 +262,7 @@ select{width:100%;border:1.5px solid var(--line);border-radius:12px;padding:11px
 <script>
 const $ = (id) => document.getElementById(id);
 const PLATFORM_AR = { hungerstation:'هنقرستيشن', jahez:'جاهز', toyou:'تويو', keeta:'كيتا', ninja:'نينجا', chefz:'ذا شيفز' };
-const ERR_AR = { invalid_credentials:'بيانات الدخول غير صحيحة', needs_2fa:'الحساب يطلب رمز تحقق', portal_unreachable:'تعذر الوصول للبوابة', rate_limited:'البوابة رفضت بسبب كثرة المحاولات', session_expired:'انتهت الجلسة', portal_unexpected_response:'رد غير متوقع من البوابة', connector_not_implemented:'الربط لهذا التطبيق لم يُبنَ بعد', cloudflare_blocked:'البوابة تحجب الخادم، والسحب يتم عبر المتصفح', connector_exception:'خطأ داخلي في الربط' };
+const ERR_AR = { orders_http_403:'بوابة التطبيق رفضت الوصول للطلبات. راجع صلاحية عرض الطلبات في حساب التاجر.', invalid_credentials:'بيانات الدخول غير صحيحة', needs_2fa:'الحساب يطلب رمز تحقق', portal_unreachable:'تعذر الوصول للبوابة', rate_limited:'البوابة رفضت بسبب كثرة المحاولات', session_expired:'انتهت الجلسة', portal_unexpected_response:'رد غير متوقع من البوابة', connector_not_implemented:'الربط لهذا التطبيق لم يُبنَ بعد', cloudflare_blocked:'البوابة تحجب الخادم، والسحب يتم عبر المتصفح', connector_exception:'خطأ داخلي في الربط' };
 function syncInfo(acc) {
     const pend = acc.pending_pull ? ' · <span style="color:#b26a00">طلب سحب جاري التنفيذ...</span>' : '';
     const t = acc.last_sync_at ? new Date(acc.last_sync_at).toLocaleString('ar-EG') : 'لم تتم مزامنة بعد';
@@ -589,7 +589,9 @@ function renderAppSections(d, accounts) {
         const card = document.createElement('div');
         card.className = 'card';
         const supported = ['toyou','hungerstation','jahez'].includes(p);
-        const supportNote = supported
+        const supportNote = p === 'toyou' && acc?.last_error === 'orders_http_403'
+            ? '<div class="warnnote">تعذّر سحب طلبات تويو. الأرقام هنا من آخر بيانات متاحة، والصفر لا يعني عدم وجود طلبات.</div>'
+            : supported
             ? '<div class="mut">السحب من بوابة هذا التطبيق مفعّل فعليًا ببيانات حساب مطعمك.</div>'
             : '<div class="warnnote">ربط هذا التطبيق قيد التطوير: يمكنك حفظ بيانات الدخول مشفرة الآن، لكن سحب البيانات منه غير مفعّل بعد ولن تظهر أرقام منه حتى يكتمل الربط.</div>';
         let credHtml;

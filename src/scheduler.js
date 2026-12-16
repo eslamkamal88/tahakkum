@@ -50,7 +50,8 @@ export function startScheduler(store, log = console.log) {
         } else {
             const failures = (acc.consecutive_failures || 0) + 1;
             const reasonStatus = result.reason === 'invalid_credentials' ? 'invalid_credentials'
-                : result.reason === 'needs_2fa' ? 'needs_2fa' : null;
+                : result.reason === 'needs_2fa' ? 'needs_2fa'
+                : acc.platform === 'toyou' && result.reason === 'orders_http_403' ? 'needs_setup' : null;
             store.update('platform_accounts', acc.id, {
                 consecutive_failures: failures,
                 status: reasonStatus || (failures >= MAX_CONSECUTIVE_FAILURES ? 'broken' : acc.status),
@@ -73,7 +74,7 @@ export function startScheduler(store, log = console.log) {
 
     async function tick() {
         // Suspended/expired clients stop syncing until renewed.
-        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !tenantLicenseBlocked(a.brand_id));
+        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !(a.platform === 'toyou' && a.last_error === 'orders_http_403') && !tenantLicenseBlocked(a.brand_id));
         for (const acc of accounts) await syncAccount(acc);
         await weeklyReports();
     }

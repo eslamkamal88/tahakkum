@@ -288,10 +288,10 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter, search) {
         let source = 'not_connected';
         if (po.length) source = 'real';
         else if (demoPo.length) source = 'demo';
-        else if (acc) source = acc.status === 'active' ? 'real_no_orders' : 'connected_not_working';
+        else if (acc) source = acc.status === 'active' && !acc.last_error ? 'real_no_orders' : 'connected_not_working';
         // Sync health: stale when an account that should be pulling has had
         // no successful sync for over 48 hours (e.g. portal-blocked Jahez).
-        const lastOk = acc ? (acc.last_success_at || (acc.status === 'active' ? acc.last_sync_at : null)) : null;
+        const lastOk = acc ? (acc.last_success_at || (acc.status === 'active' && !acc.last_error ? acc.last_sync_at : null)) : null;
         const staleHours = acc && acc.status !== 'needs_setup' && acc.status !== 'invalid_credentials'
             ? (lastOk ? Math.floor((Date.now() - new Date(lastOk).getTime()) / 3600000) : null) : null;
         const hours = Array(24).fill(0);
@@ -993,7 +993,7 @@ const server = http.createServer(async (req, res) => {
                 return v.length > 2 ? v.slice(0, 1) + '•••' + v.slice(-1) : '•••';
             };
             const accounts = store.find('platform_accounts', (a) => a.brand_id === accMatch[1])
-                .map(({ vault_ref, ...safe }) => ({ ...safe, username: maskUser(safe.username), password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending'), connector_supported: ['toyou','hungerstation','jahez'].includes(safe.platform) }));
+                .map(({ vault_ref, ...safe }) => ({ ...safe, status: safe.platform === 'toyou' && safe.last_error === 'orders_http_403' ? 'needs_setup' : safe.status, username: maskUser(safe.username), password: '••••••••', pending_pull: !!store.one('pull_requests', (p) => p.account_id === safe.id && p.status === 'pending'), connector_supported: ['toyou','hungerstation','jahez'].includes(safe.platform) }));
             return send(res, 200, { accounts });
         }
         const unlinkMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/platform-accounts\/([^/]+)$/);
@@ -1069,12 +1069,15 @@ const server = http.createServer(async (req, res) => {
             const readSecret = async (a) => decryptSecret(a.vault_ref);
             let result = { ok: false, reason: 'connector_not_implemented' };
             let pulled = 0;
+            let ordersVerified = false;
             try {
                 const connector = await getConnector(platform);
                 if (connector && connector.login) {
                     result = await connector.login(acc, { readSecret });
                     if (result.ok && result.session && connector.fetchOrders) {
                         const fo = await connector.fetchOrders(acc, { readSecret, session: result.session });
+                        ordersVerified = fo.ok;
+                        if (!fo.ok) result = { ok: false, reason: fo.reason || 'orders_unavailable' };
                         if (fo.ok && fo.orders && fo.orders.length) {
                             for (const o of fo.orders) {
                                 if (store.find('orders', (x) => x.brand_id === accMatch[1] && x.platform === platform && x.platform_order_id === o.platform_order_id).length) continue;
@@ -1103,10 +1106,11 @@ const server = http.createServer(async (req, res) => {
                 : result.reason === 'invalid_credentials' ? 'invalid_credentials'
                 : result.reason === 'needs_2fa' ? 'needs_2fa'
                 : 'needs_setup';
-            store.update('platform_accounts', acc.id, { status, last_error: result.ok ? null : result.reason, last_sync_at: new Date().toISOString(), last_rows: pulled });
+            const linkedAt = new Date().toISOString();
+            store.update('platform_accounts', acc.id, { status, last_error: result.ok ? null : result.reason, last_sync_at: linkedAt, last_rows: pulled, ...(ordersVerified ? { last_success_at: linkedAt } : {}) });
             await store.flush();
             const { vault_ref, ...safe } = store.one('platform_accounts', (a) => a.id === acc.id);
-            return send(res, 200, { account: { ...safe, username: undefined, connector_supported: ['toyou','hungerstation','jahez'].includes(platform) }, verify: result });
+            return send(res, 200, { account: { ...safe, username: undefined, connector_supported: ['toyou','hungerstation','jahez'].includes(platform) }, verify: { ok: result.ok, reason: result.reason || null } });
         }
 
         if (url.pathname === '/api/admin/sync-jobs' && user.role === 'owner') {
