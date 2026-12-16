@@ -74,7 +74,7 @@ export function startScheduler(store, log = console.log) {
 
     async function tick() {
         // Suspended/expired clients stop syncing until renewed.
-        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !tenantLicenseBlocked(a.brand_id));
+        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !(a.platform === 'toyou' && a.last_error === 'orders_http_403') && !tenantLicenseBlocked(a.brand_id));
         for (const acc of accounts) await syncAccount(acc);
         await weeklyReports();
     }
