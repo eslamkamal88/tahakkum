@@ -109,50 +109,34 @@ export function toyouPortal() {
                 session = r.session;
             }
             if (!session || !session.authToken) return { ok: false, reason: 'no_session', orders: [] };
-            // The merchant portal's own endpoints (from its JS bundle): orders
-            // live under /delivery/v1/merchant/orders. The public integration
-            // path /publicorders/v1/orders is kept as a fallback.
-            // The merchant endpoint is paged (0-based `page`, `size`) and sorted
-        // oldest first, so page 0 only has the oldest orders. Read page 0 to get
-        // `total`, then read the newest pages.
-        const SIZE = 100, MAX_PAGES = 8;
-        const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}`, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
-        const getPage = async (n) => {
-            let r;
-            try { r = await fetch(`${HOST}/delivery/v1/merchant/orders?page=${n}&size=${SIZE}`, { headers: hdr }); }
-            catch (e) { return { err: 'portal_unreachable' }; }
-            if (r.status === 401) return { err: 'session_expired' };
-            if (!r.ok) return { err: `orders_http_${r.status}` };
-            try { return { data: await r.json() }; } catch { return { err: 'orders_bad_json' }; }
-        };
-        const first = await getPage(0);
-        if (first.err) {
-            // Some merchant accounts get 403 from the portal endpoint even
-            // though they can see orders in merchant.toyou.io. Fall back to
-            // the public integration endpoint with the same token.
+            // Before 2026-12-07 this called /delivery/v1/merchant/orders
+            // with no query params and pulling worked. Adding
+            // ?page=0&size=100 started returning 403 for merchant-portal
+            // accounts, so try the original form first, then variants.
+            const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}`, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
             try {
-                const r = await fetch(`${HOST}/publicorders/v1/orders`, { headers: hdr });
-                if (r.ok) {
-                    const d = await r.json();
-                    const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
-                    return { ok: true, orders: mapOrders(raw) };
-                }
-            } catch { /* keep original error */ }
-            return { ok: false, reason: first.err, orders: [] };
-        }
-        const total = Number(first.data && first.data.total) || 0;
-        const lastPage = Math.max(0, Math.ceil(total / SIZE) - 1);
-        const pageNums = [];
-        for (let n = lastPage; n >= Math.max(0, lastPage - MAX_PAGES + 1); n--) pageNums.push(n);
-        const list = [];
-        for (const n of pageNums) {
-            const pg = n === 0 ? first : await getPage(n);
-            if (pg.err) return { ok: false, reason: pg.err, orders: [] };
-            const d = pg.data;
-            list.push(...(Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || [])));
-        }
-        const orders = mapOrders(list);
-            return { ok: true, orders };
+                const payload = JSON.parse(Buffer.from(String(session.authToken).split('.')[1], 'base64url').toString());
+                if (payload['merchant-id']) hdr['merchant-id'] = payload['merchant-id'];
+            } catch { /* token not a JWT */ }
+            const urls = [
+                `${HOST}/delivery/v1/merchant/orders`,
+                `${HOST}/delivery/v1/merchant/orders?size=50`,
+                `${HOST}/delivery/v1/merchant/orders?page=0&size=20`,
+                `${HOST}/publicorders/v1/orders?size=50`,
+            ];
+            let lastErr = 'orders_http_403';
+            for (const url of urls) {
+                let r;
+                try { r = await fetch(url, { headers: hdr }); }
+                catch { lastErr = 'portal_unreachable'; continue; }
+                if (r.status === 401) return { ok: false, reason: 'session_expired', orders: [] };
+                if (!r.ok) { lastErr = `orders_http_${r.status}`; continue; }
+                let d;
+                try { d = await r.json(); } catch { lastErr = 'orders_bad_json'; continue; }
+                const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
+                return { ok: true, orders: mapOrders(raw) };
+            }
+            return { ok: false, reason: lastErr, orders: [] };
         },
 
         async fetchMenu() { return { ok: false, reason: 'menu_endpoint_not_mapped', items: [] }; },
