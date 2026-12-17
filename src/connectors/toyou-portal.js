@@ -34,6 +34,32 @@ async function postJson(url, body, headers = {}) {
     return { status: res.status, data, headers: res.headers };
 }
 
+
+function mapOrders(list) {
+    return list.map((o) => {
+        let gross = Number(o.totalPrice ?? o.total ?? o.totalAmount ?? o.amount ?? o.price
+            ?? o.orderPrice ?? o.finalPrice ?? (o.payment && (o.payment.total ?? o.payment.amount)) ?? 0) || 0;
+        if (!gross && Array.isArray(o.orderLines)) {
+            gross = o.orderLines.reduce((sum, l) => sum + (Number(l.price) || 0) * (Number(l.quantity) || 1), 0);
+            gross = Math.round(gross * 100) / 100;
+        }
+        let placed = o.createdAt || o.createdDate || o.created_at || o.placedAt || o.date;
+        if (!placed && typeof o.requiredDeliveryDate === 'number') {
+            placed = new Date(o.requiredDeliveryDate * 1000).toISOString();
+        }
+        return {
+            platform_order_id: String(o.id || o.orderId || o.order_id || o.orderNumber || o.code || ''),
+            status: String(o.merchantOrderStatus || o.status || 'unknown').toLowerCase(),
+            gross,
+            customer_hash: customerHash(o),
+            commission_rate: 0.18,
+            net: gross * 0.82,
+            placed_at: placed || new Date().toISOString(),
+            demo: false,
+        };
+    }).filter((o) => o.platform_order_id);
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -100,7 +126,20 @@ export function toyouPortal() {
             try { return { data: await r.json() }; } catch { return { err: 'orders_bad_json' }; }
         };
         const first = await getPage(0);
-        if (first.err) return { ok: false, reason: first.err, orders: [] };
+        if (first.err) {
+            // Some merchant accounts get 403 from the portal endpoint even
+            // though they can see orders in merchant.toyou.io. Fall back to
+            // the public integration endpoint with the same token.
+            try {
+                const r = await fetch(`${HOST}/publicorders/v1/orders`, { headers: hdr });
+                if (r.ok) {
+                    const d = await r.json();
+                    const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
+                    return { ok: true, orders: mapOrders(raw) };
+                }
+            } catch { /* keep original error */ }
+            return { ok: false, reason: first.err, orders: [] };
+        }
         const total = Number(first.data && first.data.total) || 0;
         const lastPage = Math.max(0, Math.ceil(total / SIZE) - 1);
         const pageNums = [];
@@ -112,28 +151,7 @@ export function toyouPortal() {
             const d = pg.data;
             list.push(...(Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || [])));
         }
-        const orders = list.map((o) => {
-                let gross = Number(o.totalPrice ?? o.total ?? o.totalAmount ?? o.amount ?? o.price
-                    ?? o.orderPrice ?? o.finalPrice ?? (o.payment && (o.payment.total ?? o.payment.amount)) ?? 0) || 0;
-                if (!gross && Array.isArray(o.orderLines)) {
-                    gross = o.orderLines.reduce((s, l) => s + (Number(l.price) || 0) * (Number(l.quantity) || 1), 0);
-                    gross = Math.round(gross * 100) / 100;
-                }
-                let placed = o.createdAt || o.createdDate || o.created_at || o.placedAt || o.date;
-                if (!placed && typeof o.requiredDeliveryDate === 'number') {
-                    placed = new Date(o.requiredDeliveryDate * 1000).toISOString();
-                }
-                return {
-                    platform_order_id: String(o.id || o.orderId || o.order_id || o.orderNumber || o.code || ''),
-                    status: String(o.merchantOrderStatus || o.status || 'unknown').toLowerCase(),
-                    gross,
-                    customer_hash: customerHash(o),
-                    commission_rate: 0.18,
-                    net: gross * 0.82,
-                    placed_at: placed || new Date().toISOString(),
-                    demo: false,
-                };
-            }).filter((o) => o.platform_order_id);
+        const orders = mapOrders(list);
             return { ok: true, orders };
         },
 
