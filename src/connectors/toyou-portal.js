@@ -60,6 +60,40 @@ function mapOrders(list) {
     }).filter((o) => o.platform_order_id);
 }
 
+// Safe diagnostic shape for a failed orders response: status, content type,
+// top-level JSON keys and a short sanitized error code/message only. Never
+// include credentials, tokens, merchant ids, order/customer data, or raw body.
+function safeErrorShape(text, contentType) {
+    let data = null;
+    try { data = JSON.parse(text); } catch { /* non-JSON */ }
+    const clean = (v) => String(v ?? '')
+        .replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>')
+        .replace(/\d{6,}/g, '<redacted>')
+        .slice(0, 120);
+    if (!data || typeof data !== 'object') {
+        return { contentType: contentType || null, body: text ? 'non_json' : 'empty' };
+    }
+    const shape = { contentType: contentType || null, keys: Object.keys(data).slice(0, 20) };
+    for (const k of ['code', 'error', 'errorCode', 'message', 'detail', 'title', 'status']) {
+        if (typeof data[k] === 'string' || typeof data[k] === 'number') shape[k] = clean(data[k]);
+    }
+    if (Array.isArray(data.errors)) shape.errors = data.errors.slice(0, 3).map((e) => clean(e && (e.message || e.code || e)));
+    return shape;
+}
+
+function tokenClaimShape(token) {
+    try {
+        const payload = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString());
+        const shape = { claimKeys: Object.keys(payload).sort() };
+        for (const k of ['aud', 'iss', 'scope', 'scp', 'roles', 'role', 'type', 'token_type']) {
+            if (payload[k] !== undefined) shape[k] = payload[k];
+        }
+        if (payload.exp && payload.iat) shape.lifetimeSec = payload.exp - payload.iat;
+        shape.hasMerchantIdClaim = Boolean(payload['merchant-id'] || payload.merchantId || payload.merchant_id);
+        return { payload, shape };
+    } catch { return { payload: {}, shape: { claimKeys: [], jwt: false } }; }
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -109,36 +143,61 @@ export function toyouPortal() {
                 session = r.session;
             }
             if (!session || !session.authToken) return { ok: false, reason: 'no_session', orders: [] };
-            // Before 2026-12-07 this called /delivery/v1/merchant/orders
-            // with no query params and pulling worked. Adding
-            // ?page=0&size=100 started returning 403 for merchant-portal
-            // accounts, so try the original form first, then variants.
-            const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}`, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
-            try {
-                const payload = JSON.parse(Buffer.from(String(session.authToken).split('.')[1], 'base64url').toString());
-                if (payload['merchant-id']) hdr['merchant-id'] = payload['merchant-id'];
-            } catch { /* token not a JWT */ }
-            const urls = [
-                `${HOST}/delivery/v1/merchant/orders`,
-                `${HOST}/delivery/v1/merchant/orders?size=50`,
-                `${HOST}/delivery/v1/merchant/orders?page=0&size=20`,
-                `${HOST}/publicorders/v1/orders?size=50`,
+            // Diagnostic attempt ladder. PR #12 was not the exact pre-2026-12-07
+            // request: it added browser headers and a guessed merchant-id header,
+            // sent publicorders?size=50 (not in the public API spec), and let the
+            // last attempt's status overwrite the portal status. Try the exact
+            // old form first, then one change at a time, and keep every status.
+            const minimal = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}` };
+            const browser = { ...minimal, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
+            const { payload, shape: tokenShape } = tokenClaimShape(session.authToken);
+            const merchantId = payload['merchant-id'] || payload.merchantId || payload.merchant_id;
+            const attempts = [
+                { label: 'delivery_no_params_minimal', url: `${HOST}/delivery/v1/merchant/orders`, headers: minimal },
+                { label: 'delivery_no_params_browser', url: `${HOST}/delivery/v1/merchant/orders`, headers: browser },
+                ...(merchantId ? [{ label: 'delivery_no_params_browser_merchant_id', url: `${HOST}/delivery/v1/merchant/orders`, headers: { ...browser, 'merchant-id': String(merchantId) } }] : []),
+                { label: 'delivery_page0_size20_browser', url: `${HOST}/delivery/v1/merchant/orders?page=0&size=20`, headers: browser },
+                // Public integration spec: only optional from-date-time/to-date-time.
+                { label: 'publicorders_no_params_minimal', url: `${HOST}/publicorders/v1/orders`, headers: minimal },
             ];
-            let lastErr = 'orders_http_403';
-            for (const url of urls) {
+            const seen = [];
+            for (const attempt of attempts) {
                 let r;
-                try { r = await fetch(url, { headers: hdr }); }
-                catch { lastErr = 'portal_unreachable'; continue; }
-                if (r.status === 401) return { ok: false, reason: 'session_expired', orders: [] };
-                if (!r.ok) { lastErr = `orders_http_${r.status}`; continue; }
-                let d;
-                try { d = await r.json(); } catch { lastErr = 'orders_bad_json'; continue; }
-                const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
-                return { ok: true, orders: mapOrders(raw) };
+                try { r = await fetch(attempt.url, { headers: attempt.headers }); }
+                catch (e) {
+                    seen.push({ label: attempt.label, error: 'portal_unreachable' });
+                    continue;
+                }
+                const text = await r.text().catch(() => '');
+                if (r.ok) {
+                    let d;
+                    try { d = JSON.parse(text); } catch {
+                        seen.push({ label: attempt.label, status: r.status, ...safeErrorShape(text, r.headers.get('content-type')) });
+                        continue;
+                    }
+                    const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
+                    return { ok: true, orders: mapOrders(raw), detail: JSON.stringify({ via: attempt.label, attempts: seen, token: tokenShape }) };
+                }
+                seen.push({
+                    label: attempt.label,
+                    status: r.status,
+                    server: r.headers.get('server') || null,
+                    cfRay: Boolean(r.headers.get('cf-ray')),
+                    wwwAuthenticate: Boolean(r.headers.get('www-authenticate')),
+                    ...safeErrorShape(text, r.headers.get('content-type')),
+                });
+                if (r.status === 401) {
+                    return { ok: false, reason: 'session_expired', orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
+                }
             }
-            return { ok: false, reason: lastErr, orders: [] };
+            // Preserve the portal endpoint's status as the headline reason; a
+            // later fallback (e.g. publicorders 404) must not mask it.
+            const portal = seen.find((a) => a.label === 'delivery_no_params_minimal' && a.status);
+            const firstHttp = seen.find((a) => a.status);
+            const reason = portal ? `orders_http_${portal.status}`
+                : firstHttp ? `orders_http_${firstHttp.status}` : 'portal_unreachable';
+            return { ok: false, reason, orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
         },
-
         async fetchMenu() { return { ok: false, reason: 'menu_endpoint_not_mapped', items: [] }; },
         async pushMenuUpdate() { return { ok: false, reason: 'menu_endpoint_not_mapped' }; },
         async fetchPayouts() { return { ok: false, reason: 'not_implemented', payouts: [] }; },

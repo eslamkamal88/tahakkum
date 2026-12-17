@@ -56,9 +56,9 @@ export function startScheduler(store, log = console.log) {
                 consecutive_failures: failures,
                 status: reasonStatus || (failures >= MAX_CONSECUTIVE_FAILURES ? 'broken' : acc.status),
             });
-            store.update('sync_jobs', job.id, { status: 'failed', error: result.reason, finished_at: new Date().toISOString() });
+            store.update('sync_jobs', job.id, { status: 'failed', error: result.detail ? `${result.reason} ${result.detail}`.slice(0, 2000) : result.reason, finished_at: new Date().toISOString() });
             await store.flush();
-            log(`[sync] ${acc.platform} for account ${acc.id} failed: ${result.reason}`);
+            log(`[sync] ${acc.platform} for account ${acc.id} failed: ${result.reason}${result.detail ? ' ' + result.detail : ''}`);
         }
         return result;
     }
