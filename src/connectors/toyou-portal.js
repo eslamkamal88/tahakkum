@@ -25,7 +25,7 @@ function customerHash(o) {
 async function postJson(url, body, headers = {}) {
     const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headers },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', ...headers },
         body: JSON.stringify(body),
         redirect: 'manual',
     });
@@ -116,7 +116,7 @@ export function toyouPortal() {
         // oldest first, so page 0 only has the oldest orders. Read page 0 to get
         // `total`, then read the newest pages.
         const SIZE = 100, MAX_PAGES = 8;
-        const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}` };
+        const hdr = { Accept: 'application/json', Authorization: `Bearer ${session.authToken}`, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' };
         const getPage = async (n) => {
             let r;
             try { r = await fetch(`${HOST}/delivery/v1/merchant/orders?page=${n}&size=${SIZE}`, { headers: hdr }); }
