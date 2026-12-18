@@ -1,7 +1,10 @@
 // Connector registry. One connector per delivery platform, one shared interface.
 // Status today:
-//   - All six are STUBS: they validate the account shape and return a clear
-//     not_implemented result. Nothing here has been run against a real portal.
+//   - Jahez portal pulls orders (mapped live). ToYou portal login works but
+//     its orders endpoint currently rejects the pull (403, under diagnosis).
+//     HungerStation portal login works; its orders endpoint is not mapped
+//     yet and returns orders_endpoint_not_mapped. Keeta, Ninja and The
+//     Chefz are still stubs returning connector_not_implemented.
 //   - portal.js holds the Playwright-based skeleton for credential login;
 //     it needs `npm i playwright && npx playwright install chromium` and real
 //     selector work per portal with a real merchant account (UNTESTED).
