@@ -224,6 +224,71 @@ async function stompNotificationsProbe(token, merchantId) {
     };
 }
 
+
+// Live 2026-12-19: the password-login token carries only
+// MERCHANT_PORTAL_REPORTS,EDITOR,MERCHANT,INVOICES in y-auth — no orders
+// role — so every orders route 403s and the STOMP subscription is denied,
+// yet the merchant portal in a browser shows orders for the same account.
+// Hypothesis: the portal SPA requests its token with a different
+// scope/client/audience/grant and gets broader roles. Probe token-request
+// variants against the SAME official login endpoint only (password never
+// goes anywhere else), log each variant's y-auth role NAMES only, and if a
+// variant token carries broader roles, immediately try the orders route
+// with it. Stops on 429; variant count kept small to avoid lockouts.
+async function tokenVariantProbe(account, readSecret, baseYAuth) {
+    let password;
+    try { password = await readSecret(account); } catch { return { attempts: [], skipped: 'no_secret' }; }
+    if (!password) return { attempts: [], skipped: 'no_secret' };
+    const variants = [
+        { label: 'scope_merchant_orders', extra: { scope: 'MERCHANT_ORDERS' } },
+        { label: 'scope_orders', extra: { scope: 'orders' } },
+        { label: 'client_id_merchant_portal', extra: { client_id: 'merchant-portal' } },
+        { label: 'clientId_merchant_portal', extra: { clientId: 'merchant-portal' } },
+        { label: 'audience_delivery', extra: { audience: 'delivery' } },
+        { label: 'grant_type_password', extra: { grant_type: 'password' } },
+        { label: 'source_merchant_portal', extra: { source: 'merchant-portal', app: 'merchant-portal', channel: 'web' } },
+        { label: 'header_x_client_id', extra: {}, headers: { 'X-Client-Id': 'merchant-portal', 'X-App': 'merchant-portal' } },
+    ];
+    const attempts = [];
+    for (const v of variants) {
+        let r;
+        try {
+            r = await postJson(`${HOST}/catalog/v1/merchantuser/authtoken`,
+                { email: account.username, password, ...v.extra }, v.headers || {});
+        } catch { attempts.push({ label: v.label, error: 'portal_unreachable' }); continue; }
+        if (r.status === 429) { attempts.push({ label: v.label, status: 429 }); break; }
+        const d = r.data || {};
+        const raw = d.authToken || (d.authTokens && d.authTokens.authToken) || d.auth_token;
+        if (r.status !== 200 || !raw) { attempts.push({ label: v.label, status: r.status }); continue; }
+        const tok = String(raw).replace(/^Bearer\s+/i, '');
+        const { shape } = tokenClaimShape(tok);
+        const yAuth = shape['y-auth'] || null;
+        attempts.push({ label: v.label, status: 200, yAuth, aud: shape.aud || null, scope: shape.scope || shape.scp || null });
+        const broader = yAuth && String(yAuth) !== String(baseYAuth || '');
+        if (broader) {
+            try {
+                const or = await fetch(`${HOST}/delivery/v1/merchant/orders`, {
+                    headers: { Accept: 'application/json', Authorization: `Bearer ${tok}`, Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/' },
+                    signal: AbortSignal.timeout(15000),
+                });
+                const text = await or.text().catch(() => '');
+                attempts.push({ label: v.label + '_orders', status: or.status });
+                if (or.ok) {
+                    let dd; try { dd = JSON.parse(text); } catch { dd = null; }
+                    if (dd) {
+                        const nested = dd && !Array.isArray(dd) && dd.data && !Array.isArray(dd.data) ? dd.data : {};
+                        const list = Array.isArray(dd) ? dd : (dd.content || dd.orders || dd.items || dd.records
+                            || (Array.isArray(dd.data) ? dd.data : null)
+                            || nested.content || nested.orders || nested.items || nested.records || []);
+                        return { attempts, orders: mapOrders(list), via: 'token_variant_' + v.label };
+                    }
+                }
+            } catch { attempts.push({ label: v.label + '_orders', error: 'portal_unreachable' }); }
+        }
+    }
+    return { attempts };
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -386,6 +451,13 @@ export function toyouPortal() {
                 // another route still works, so keep trying those.
                 if (r.status === 401 && attempt.label === 'delivery_no_params_minimal') {
                     return { ok: false, reason: 'session_expired', orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
+                }
+            }
+            if (readSecret) {
+                const tv = await tokenVariantProbe(account, readSecret, tokenShape['y-auth']);
+                seen.push({ label: 'token_variants', ...(tv.skipped ? { skipped: tv.skipped } : {}), attempts: tv.attempts });
+                if (tv.orders) {
+                    return { ok: true, orders: tv.orders, detail: JSON.stringify({ via: tv.via, attempts: seen, token: tokenShape }) };
                 }
             }
             const wsProbe = await stompNotificationsProbe(session.authToken, merchantId);

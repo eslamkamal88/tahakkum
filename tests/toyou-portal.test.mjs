@@ -98,3 +98,27 @@ assert.ok(r.detail.includes('MERCHANT_PORTAL_REPORTS'));
 assert.ok(sent.every(f=>!f.startsWith('SEND')),'never SEND on the socket');
 assert.ok(!r.detail.includes('SECRET-MERCHANT-ID')); assert.ok(!r.detail.includes(token2));
 console.log('toyou-portal stomp auth-variant tests ok');
+
+// Token variants: base token y-auth has no orders role; a scope variant
+// mints broader y-auth and its orders call succeeds. Password must only
+// ever go to the official authtoken endpoint; detail logs role names only.
+const broadToken=`${b64({alg:'none'})}.${b64({'merchant-id':'SECRET-MERCHANT-ID-123456789','y-auth':'MERCHANT,MERCHANT_ORDERS',iat:100,exp:3700})}.sig`;
+let posts=[];
+globalThis.WebSocket=class{constructor(){setTimeout(()=>this.onmessage&&this.onmessage({data:'ERROR\nmessage:Access is denied\n\n\0'}),0);}send(){}close(){}};
+globalThis.fetch=async(url,opts={})=>{
+  const u=String(url);
+  if(opts.method==='POST'){ posts.push({url:u,body:JSON.parse(opts.body)});
+    if(JSON.parse(opts.body).scope==='MERCHANT_ORDERS')
+      return new Response(JSON.stringify({authToken:'Bearer '+broadToken}),{status:200,headers:{'content-type':'application/json'}});
+    return new Response(JSON.stringify({authToken:'Bearer '+token2}),{status:200,headers:{'content-type':'application/json'}}); }
+  if((opts.headers||{}).Authorization==='Bearer '+broadToken)
+    return new Response(JSON.stringify([{id:'t1',total:90,status:'delivered'}]),{status:200,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'m@example.com'},{session:{authToken:token2},readSecret:async()=>'pw-test'});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'t1');
+assert.ok(posts.length>=1 && posts.every(x=>x.url==='https://app.toyou.delivery/catalog/v1/merchantuser/authtoken'));
+assert.ok(r.detail.includes('token_variant_scope_merchant_orders'));
+assert.ok(r.detail.includes('MERCHANT_ORDERS'));
+assert.ok(!r.detail.includes('pw-test')); assert.ok(!r.detail.includes(broadToken));
+assert.ok(!r.detail.includes('SECRET-MERCHANT-ID'));
+console.log('toyou-portal token-variant tests ok');
