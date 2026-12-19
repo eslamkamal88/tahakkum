@@ -166,6 +166,17 @@ export function toyouPortal() {
                 { label: 'delivery_v2_no_params_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: browser },
                 { label: 'merchant_reports_orders_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: browser },
                 { label: 'reports_orders_browser', url: `${HOST}/reports/v1/merchant/orders`, headers: browser },
+                // Probed 2026-12-19: unauthenticated /delivery/* and
+                // /merchant-reports/* return 401 from the gateway auth filter
+                // even for nonsense paths, so 401 proves only the prefix is
+                // gated, not that a route exists; /graphql and
+                // /publicwebsocket/ws return 404, integration-api docs are
+                // password-protected. Remaining untested shapes that only a
+                // live authenticated sync can settle:
+                { label: 'delivery_v1_orders_browser', url: `${HOST}/delivery/v1/orders`, headers: browser },
+                { label: 'delivery_v2_orders_browser', url: `${HOST}/delivery/v2/orders`, headers: browser },
+                { label: 'delivery_merchant_orders_raw_token', url: `${HOST}/delivery/v1/merchant/orders`, headers: { ...browser, Authorization: session.authToken } },
+                { label: 'publicorders_date_range_minimal', url: `${HOST}/publicorders/v1/orders?from-date-time=${new Date(Date.now() - 30 * 864e5).toISOString()}&to-date-time=${new Date().toISOString()}`, headers: minimal },
                 // Public integration spec: only optional from-date-time/to-date-time.
                 { label: 'publicorders_no_params_minimal', url: `${HOST}/publicorders/v1/orders`, headers: minimal },
             ];
