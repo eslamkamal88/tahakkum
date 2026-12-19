@@ -79,6 +79,32 @@ function safeErrorShape(text, contentType) {
         if (typeof data[k] === 'string' || typeof data[k] === 'number') shape[k] = clean(data[k]);
     }
     if (Array.isArray(data.errors)) shape.errors = data.errors.slice(0, 3).map((e) => clean(e && (e.message || e.code || e)));
+    // Validation errors (live 2026-12-19: POST /delivery/v2/merchant/orders
+    // -> 400 common.validation.field.failed, keys [code,args]) name the
+    // missing/invalid fields in `args`. Log field NAMES only: identifier-
+    // shaped strings, or field/name/property values / object keys of args
+    // entries. Never log arg values (could echo ids or customer data).
+    const fieldName = (v) => (typeof v === 'string' && /^[A-Za-z][A-Za-z0-9_.\[\]-]{0,60}$/.test(v) ? v : null);
+    const argFields = [];
+    const collect = (v) => {
+        const f = fieldName(v);
+        if (f && !argFields.includes(f)) argFields.push(f);
+    };
+    if (Array.isArray(data.args)) {
+        for (const a of data.args.slice(0, 20)) {
+            if (typeof a === 'string') collect(a);
+            else if (a && typeof a === 'object') {
+                const named = [a.field, a.name, a.property, a.path].filter((v) => fieldName(v));
+                if (named.length) named.forEach(collect);
+                else for (const k of Object.keys(a)) collect(k); // map-style {posId: "..."}
+            }
+        }
+    } else if (data.args && typeof data.args === 'object') {
+        for (const k of Object.keys(data.args)) collect(k);
+    } else if (typeof data.args === 'string') {
+        collect(data.args);
+    }
+    if (argFields.length) shape.argsFields = argFields.slice(0, 20);
     return shape;
 }
 
@@ -171,6 +197,18 @@ export function toyouPortal() {
                 { label: 'delivery_v2_post_empty_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: {} },
                 { label: 'delivery_v2_post_page_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { page: 0, size: 20 } },
                 { label: 'delivery_v2_post_date_range_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20 } },
+                // Live 2026-12-19: those POSTs -> 400
+                // common.validation.field.failed (keys [code,args]): route
+                // exists, token accepted, body missing required fields.
+                // Candidate bodies below are deliberately incomplete
+                // (items: [] can never create an order) so each 400's args
+                // names the next required field; if it is a search handler,
+                // merchantId-scoped bodies may instead return orders.
+                ...(merchantId ? [
+                    { label: 'delivery_v2_post_merchant_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), items: [] } },
+                    { label: 'delivery_v2_post_merchant_branch_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), branchId: String(merchantId), posId: String(merchantId), items: [] } },
+                    { label: 'delivery_v2_post_merchant_search_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), branchId: String(merchantId), fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20, items: [] } },
+                ] : []),
                 { label: 'merchant_reports_orders_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: browser },
                 // Live 2026-12-19: that GET = 501 "No static resource v1/orders
                 // for request /v1/orders" — the /merchant-reports prefix is
