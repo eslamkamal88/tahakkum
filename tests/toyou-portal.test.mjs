@@ -46,7 +46,8 @@ calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),meth
 globalThis.WebSocket=class{constructor(){setTimeout(()=>this.onmessage&&this.onmessage({data:'ERROR\nmessage:Access is denied\n\n\0'}),0);}send(){}close(){}};
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403');
-assert.ok(calls.every(c=>c.method==='GET'),'pull ladder must be read-only GET');
+assert.ok(calls.filter(c=>c.method!=='GET').every(c=>/\/(search|filter|list)$/.test(c.url)),'only search/filter/list probes may POST, never create routes');
+assert.ok(!calls.some(c=>c.method==='POST'&&c.url.endsWith('/delivery/v2/merchant/orders')),'create route never POSTed');
 for(const u of ['/merchant-reports/v1/merchant/orders','/merchant-reports/orders','/merchant-reports/v1/reports/orders'])
   assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery'+u),u);
 assert.ok(r.detail.includes('websocket_stomp_notifications'));
@@ -116,7 +117,7 @@ globalThis.fetch=async(url,opts={})=>{
   return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
 r=await toyouPortal().fetchOrders({username:'m@example.com'},{session:{authToken:token2},readSecret:async()=>'pw-test'});
 assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'t1');
-assert.ok(posts.length>=1 && posts.every(x=>x.url==='https://app.toyou.delivery/catalog/v1/merchantuser/authtoken'));
+assert.ok(posts.length>=1 && posts.filter(x=>x.body.password).every(x=>x.url==='https://app.toyou.delivery/catalog/v1/merchantuser/authtoken'),'password only to official login endpoint');
 assert.ok(r.detail.includes('token_variant_scope_merchant_orders'));
 assert.ok(r.detail.includes('MERCHANT_ORDERS'));
 assert.ok(!r.detail.includes('pw-test')); assert.ok(!r.detail.includes(broadToken));
@@ -130,7 +131,7 @@ calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),meth
   return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403');
-assert.ok(calls.every(c=>c.method==='GET'),'reports probe must be GET only');
+assert.ok(calls.filter(c=>c.url.includes('/merchant-reports/v1/sales')||c.url.includes('/reports/v1/')).every(c=>c.method==='GET'||/\/(search|filter|list)$/.test(c.url)),'reports probe GET; only search POSTs');
 for(const u of ['/merchant-reports/v1/sales','/merchant-reports/v1/invoices','/reports/v1/summary','/reports/v1/transactions','/merchant-reports/dashboard','/reports/v1/statistics'])
   assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery'+u),u);
 assert.ok(r.detail.includes('reports_probe'));
@@ -166,7 +167,7 @@ calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),meth
   return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,false);
-assert.ok(calls.every(c=>c.method==='GET'),'dictionary probe must be GET only');
+assert.ok(calls.filter(c=>!c.url.includes('/search')&&!c.url.includes('/filter')&&!c.url.includes('/list')).every(c=>c.method==='GET'),'only search/filter/list probes may POST');
 const dictLog=JSON.parse(r.detail).attempts.find(a=>a.label==='dictionary_probe');
 assert.ok(dictLog,'dictionary_probe logged');
 assert.ok(dictLog.tried<=60,'batch bounded at 60, got '+dictLog.tried);
@@ -191,7 +192,7 @@ console.log('toyou-portal dictionary-probe distinctive tests ok');
 let dictCalls=0; const seenUrls=[];
 globalThis.fetch=async(url,opts={})=>{const u=String(url); seenUrls.push(u);
   // ladder+reports paths 403; first dictionary-only path 429s
-  if(u.includes('/merchant/v1/')||u.includes('/portal/v1/')||u.includes('/pos/v1/')){dictCalls++;return new Response('slow down',{status:429});}
+  if(!u.endsWith('/search')&&(u.includes('/merchant/v1/')||u.includes('/portal/v1/')||u.includes('/pos/v1/'))){dictCalls++;return new Response('slow down',{status:429});}
   return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,false);
@@ -265,4 +266,31 @@ console.log('toyou-portal dictionary-probe 429 tests ok');
     assert.ok(!p2.paths.includes('https://app.toyou.delivery' + all[0]));
   } finally { globalThis.setTimeout = realSetTimeout; _resetManualDictBatchForTests(); }
   console.log('toyou-portal dictionary manual rotation tests ok');
+}
+
+// POST search probe: filter-only bodies (no items => cannot create),
+// argsFields logged on 400, 200 orders used, stops on 429.
+{
+  const { searchProbe, SEARCH_PATHS } = await import('../src/connectors/toyou-portal.js');
+  assert.ok(!SEARCH_PATHS.includes('/delivery/v2/merchant/orders'),'create route excluded');
+  const bodies=[];
+  globalThis.fetch=async(url,opts={})=>{bodies.push({url:String(url),method:opts.method,body:opts.body?JSON.parse(opts.body):null});
+    if(String(url).endsWith('/delivery/v1/merchant/orders/search'))
+      return new Response(JSON.stringify({code:'common.validation.field.failed',args:['NotNull','merchantOrderDto','posId']}),{status:400,headers:{'content-type':'application/json'}});
+    if(String(url).endsWith('/merchant-reports/v1/orders/search'))
+      return new Response(JSON.stringify({content:[{id:'srch1',total:55,status:'delivered'}]}),{status:200,headers:{'content-type':'application/json'}});
+    return new Response('nf',{status:404,headers:{'content-type':'text/plain'}});};
+  const sp=await searchProbe({Authorization:'Bearer x'});
+  assert.ok(bodies.every(b=>b.method==='POST'));
+  assert.ok(bodies.every(b=>!('items' in b.body)&&!('products' in b.body)&&!('merchantOrderDto' in b.body)),'filter-only bodies');
+  assert.ok(bodies.every(b=>b.body.fromDate&&b.body.toDate&&b.body.page===0));
+  const bad=sp.attempts.find(a=>a.p==='/delivery/v1/merchant/orders/search');
+  assert.equal(bad.s,400); assert.ok(bad.argsFields.includes('posId'));
+  assert.equal(sp.orders[0].platform_order_id,'srch1');
+  assert.equal(sp.via,'search_probe/merchant-reports/v1/orders/search');
+  // 429 stops probing.
+  let n=0; globalThis.fetch=async()=>{n++;return new Response('slow',{status:n>=3?429:404});};
+  const sp2=await searchProbe({});
+  assert.equal(sp2.attempts.length,3);
+  console.log('toyou-portal search-probe tests ok');
 }
