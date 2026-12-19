@@ -121,6 +121,66 @@ function tokenClaimShape(token) {
     } catch { return { payload: {}, shape: { claimKeys: [], jwt: false } }; }
 }
 
+
+// Live 2026-12-19: /publicwebsocket/ws is gone (404) but
+// /websocket/ws upgrades and speaks STOMP (Spring): unauthenticated
+// CONNECT -> ERROR AccessDenied. The official sample client subscribed
+// to "notifications-{merchantId}" with ?access_token=Bearer... on the
+// old path; try the same read-only subscription on the new path.
+// Never SENDs anything; only CONNECT + SUBSCRIBE. A CONNECTED frame
+// proves the token is accepted somewhere; MESSAGE payloads are mapped
+// if they carry orders, otherwise only their shape is logged.
+async function stompNotificationsProbe(token, merchantId, waitMs = 3500) {
+    if (typeof WebSocket === 'undefined') return { label: 'websocket_stomp_notifications', error: 'websocket_unavailable' };
+    const url = `wss://app.toyou.delivery/websocket/ws?access_token=${encodeURIComponent('Bearer ' + token)}`;
+    return await new Promise((resolve) => {
+        let ws; let settled = false; let connected = false; const messages = [];
+        const finish = (extra) => {
+            if (settled) return; settled = true;
+            try { ws && ws.close(); } catch { /* ignore */ }
+            resolve({ label: 'websocket_stomp_notifications', connected, messages, ...extra });
+        };
+        const timer = setTimeout(() => finish({}), waitMs);
+        try { ws = new WebSocket(url); } catch { clearTimeout(timer); return finish({ error: 'websocket_unreachable' }); }
+        ws.onopen = () => {
+            try { ws.send('CONNECT\naccept-version:1.2\nheart-beat:0,0\n\n\0'); } catch { /* ignore */ }
+        };
+        ws.onmessage = (ev) => {
+            const frame = String(ev.data || '');
+            const head = frame.split('\n')[0].trim();
+            if (head === 'CONNECTED') {
+                connected = true;
+                const dests = merchantId
+                    ? [`notifications-${merchantId}`, `/topic/notifications-${merchantId}`, '/user/queue/notifications']
+                    : ['/user/queue/notifications'];
+                dests.forEach((d, i) => {
+                    try { ws.send(`SUBSCRIBE\nid:sub-${i}\ndestination:${d}\nack:auto\n\n\0`); } catch { /* ignore */ }
+                });
+                // Give pushed notifications a brief chance to arrive.
+                setTimeout(() => { clearTimeout(timer); finish({}); }, 1500);
+            } else if (head === 'MESSAGE') {
+                const body = frame.slice(frame.indexOf('\n\n') + 2).replace(/\0.*$/s, '');
+                let data = null;
+                try { data = JSON.parse(body); } catch { /* non-JSON */ }
+                const list = Array.isArray(data) ? data
+                    : (data && (data.orders || data.content || data.items)) || null;
+                if (Array.isArray(list) && list.length) {
+                    clearTimeout(timer);
+                    finish({ orders: mapOrders(list) });
+                } else {
+                    messages.push(data && typeof data === 'object'
+                        ? { keys: Object.keys(data).slice(0, 20) } : { body: 'non_json' });
+                }
+            } else if (head === 'ERROR') {
+                clearTimeout(timer);
+                finish({ error: 'stomp_access_denied' });
+            }
+        };
+        ws.onerror = () => { clearTimeout(timer); finish({ error: 'websocket_unreachable' }); };
+        ws.onclose = () => { clearTimeout(timer); finish({}); };
+    });
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -190,35 +250,18 @@ export function toyouPortal() {
                 // Reports/Invoices pages use (token carries
                 // MERCHANT_PORTAL_REPORTS / MERCHANT_PORTAL_INVOICES roles).
                 { label: 'delivery_v2_no_params_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: browser },
-                // Live 2026-12-19: v2 GET = 405 Method Not Allowed (JSON), so
-                // the route exists but wants another method — try POST with
-                // search/filter bodies (no items, so no order can be created
-                // from these shapes; a create handler would 400 on validation).
-                { label: 'delivery_v2_post_empty_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: {} },
-                { label: 'delivery_v2_post_page_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { page: 0, size: 20 } },
-                { label: 'delivery_v2_post_date_range_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20 } },
-                // Live 2026-12-19: those POSTs -> 400
-                // common.validation.field.failed (keys [code,args]): route
-                // exists, token accepted, body missing required fields.
-                // Candidate bodies below are deliberately incomplete
-                // (items: [] can never create an order) so each 400's args
-                // names the next required field; if it is a search handler,
-                // merchantId-scoped bodies may instead return orders.
-                ...(merchantId ? [
-                    { label: 'delivery_v2_post_merchant_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), items: [] } },
-                    { label: 'delivery_v2_post_merchant_branch_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), branchId: String(merchantId), posId: String(merchantId), items: [] } },
-                    { label: 'delivery_v2_post_merchant_search_items_empty', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { merchantId: String(merchantId), branchId: String(merchantId), fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20, items: [] } },
-                ] : []),
+                // Live 2026-12-19: POST /delivery/v2/merchant/orders is
+                // order CREATION (merchantOrderDto/dropOff/paymentType/
+                // orderTotal validation), never search. No POST attempts
+                // remain in this ladder: pulling must never create orders.
                 { label: 'merchant_reports_orders_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: browser },
                 // Live 2026-12-19: that GET = 501 "No static resource v1/orders
                 // for request /v1/orders" — the /merchant-reports prefix is
                 // stripped before routing, so try other sub-paths under it,
-                // plus POST on the same path (a POST-only handler would not
-                // surface as a missing static resource on GET).
+                // read-only GETs only.
                 { label: 'merchant_reports_merchant_orders_browser', url: `${HOST}/merchant-reports/v1/merchant/orders`, headers: browser },
                 { label: 'merchant_reports_orders_root_browser', url: `${HOST}/merchant-reports/orders`, headers: browser },
                 { label: 'merchant_reports_reports_orders_browser', url: `${HOST}/merchant-reports/v1/reports/orders`, headers: browser },
-                { label: 'merchant_reports_post_date_range_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20 } },
                 { label: 'reports_orders_browser', url: `${HOST}/reports/v1/merchant/orders`, headers: browser },
                 // Probed 2026-12-19: unauthenticated /delivery/* and
                 // /merchant-reports/* return 401 from the gateway auth filter
@@ -302,6 +345,11 @@ export function toyouPortal() {
                     return { ok: false, reason: 'session_expired', orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
                 }
             }
+            const wsProbe = await stompNotificationsProbe(session.authToken, merchantId);
+            if (wsProbe.orders && wsProbe.orders.length) {
+                return { ok: true, orders: wsProbe.orders, detail: JSON.stringify({ via: wsProbe.label, attempts: seen, token: tokenShape }) };
+            }
+            seen.push({ label: wsProbe.label, connected: wsProbe.connected, ...(wsProbe.error ? { error: wsProbe.error } : {}), ...(wsProbe.messages && wsProbe.messages.length ? { messages: wsProbe.messages } : {}) });
             // Preserve the portal endpoint's status as the headline reason; a
             // later fallback (e.g. publicorders 404) must not mask it.
             const portal = seen.find((a) => a.label === 'delivery_no_params_minimal' && a.status);
