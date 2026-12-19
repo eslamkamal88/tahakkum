@@ -629,6 +629,14 @@ function renderAppSections(d, accounts) {
             <div class="subh">الطلبات الملغاة (آخر 6 شهور)${v.cancelled && v.cancelled.demo ? ' <span class="demobadge">تجريبي</span>' : ''}</div>
             <div class="mut">${v.cancelled && v.cancelled.count ? `${v.cancelled.count} طلب ملغي بقيمة ${v.cancelled.gross.toLocaleString('en-US')} ر.س` : 'لا توجد طلبات ملغاة.'}</div>
             ${(v.cancelled && v.cancelled.recent || []).map((c) => `<div class="row"><span title="${String(c.id).replace(/"/g, '')}">${c.date} · طلب ${shortId(c.id)}</span><span class="mut">${Number(c.gross).toLocaleString('en-US')} ر.س</span></div>`).join('')}
+            <div class="subh">استيراد تقرير ${ar} (CSV / Excel)</div>
+            <div class="mut">لو السحب المباشر واقف، نزّل تقرير الطلبات من بوابة ${ar} وارفعه هنا: هيتحلّل ويتدمج في المبيعات والفواتير، وتكرار نفس الطلبات مش هيتعد مرتين.${acc && acc.last_import_at ? ` آخر استيراد: ${new Date(acc.last_import_at).toLocaleString('ar-EG')}.` : ''}</div>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <input type="file" id="imp-${p}" accept=".csv,.xlsx,.xls,.tsv,.txt" style="max-width:260px">
+              <button class="small" data-import="${p}">استيراد الملف</button>
+              <a class="small ghost" href="/api/brands/${currentBrand}/import-orders" download style="text-decoration:none">ملف تجريبي</a>
+              <span class="mut" id="impmsg-${p}"></span>
+            </div>
             <div class="subh">منيو ${ar}</div>
             <div id="menu-${p}"></div>
             <div class="menuadd">
@@ -651,6 +659,29 @@ function renderAppSections(d, accounts) {
         };
         const pullBtn = card.querySelector('button[data-pull]');
         if (pullBtn) pullBtn.onclick = () => pullNow(pullBtn.dataset.pull, pullBtn);
+        const impBtn = card.querySelector('button[data-import]');
+        if (impBtn) impBtn.onclick = async () => {
+            const fileInput = card.querySelector('#imp-' + p);
+            const msg = card.querySelector('#impmsg-' + p);
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) { msg.textContent = 'اختر ملف التقرير الأول.'; return; }
+            impBtn.disabled = true; msg.textContent = '...جاري الاستيراد';
+            try {
+                const r = await fetch(`/api/brands/${currentBrand}/import-orders?platform=${p}&filename=${encodeURIComponent(file.name)}`,
+                    { method: 'POST', body: file });
+                const data = await r.json();
+                if (!r.ok || !data.ok) {
+                    msg.textContent = data.message_ar || 'تعذّر الاستيراد، جرّب صيغة CSV أو xlsx.';
+                    impBtn.disabled = false;
+                    return;
+                }
+                msg.textContent = `تم: ${data.created} طلب جديد، ${data.updated} محدّث، ${data.duplicates} مكرر تم تجاهله${data.skipped ? `، ${data.skipped} صف غير صالح` : ''}.`;
+                setTimeout(() => selectBrand(currentBrand), 1200);
+            } catch {
+                msg.textContent = 'تعذّر الاتصال بالخادم، حاول تاني.';
+                impBtn.disabled = false;
+            }
+        };
         const connBtn = card.querySelector('button[data-p]');
         if (connBtn && !acc) connBtn.onclick = () => connect(p);
     }
