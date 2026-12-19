@@ -35,3 +35,27 @@ r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'d1');
 assert.ok(calls.some(c=>c.url.includes('/publicorders/v1/orders?from-date-time='))===false); // stopped at success
 console.log('toyou-portal extra-shape tests ok');
+
+// Live 2026-12-19: v2 GET=405 -> POST search bodies; merchant-reports
+// GET=501 (prefix stripped) -> sub-paths + POST. Success via v2 POST page.
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),method:opts.method||'GET',body:opts.body});
+  if(String(url)==='https://app.toyou.delivery/delivery/v2/merchant/orders'&&(opts.method==='POST')&&JSON.parse(opts.body).size===20&&!JSON.parse(opts.body).fromDate)
+    return new Response(JSON.stringify({data:{content:[{id:'v2p1',total:55,status:'delivered'}]}}),{status:200,headers:{'content-type':'application/json'}});
+  return new Response(JSON.stringify({message:'Method Not Allowed'}),{status:405,headers:{'content-type':'application/json'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'v2p1');
+assert.ok(calls.some(c=>c.method==='POST'&&c.url.endsWith('/delivery/v2/merchant/orders')&&c.body==='{}'));
+console.log('toyou-portal v2-post tests ok');
+
+// merchant-reports sub-paths are all attempted when everything fails
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),method:opts.method||'GET'});
+  if(String(url).includes('/merchant-reports/')) return new Response(JSON.stringify({message:'No static resource'}),{status:501,headers:{'content-type':'application/json'}});
+  if(String(url).includes('/publicorders/')) return new Response('{}',{status:404,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403');
+for(const u of ['/merchant-reports/v1/merchant/orders','/merchant-reports/orders','/merchant-reports/v1/reports/orders'])
+  assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery'+u&&c.method==='GET'),u);
+assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery/merchant-reports/v1/orders'&&c.method==='POST'));
+assert.ok(r.detail.includes('merchant_reports_merchant_orders_browser'));
+console.log('toyou-portal merchant-reports subpath tests ok');
