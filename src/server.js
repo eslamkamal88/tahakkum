@@ -377,8 +377,58 @@ function brandAnalytics(brandId, days, platformFilter, statusFilter, search) {
             return [p, set.size];
         })),
     };
+    // Insights: which app brings the most orders, which earns the most after
+    // its commission rate, per-app profit/loss shares, and best-selling items
+    // when item rows exist. Net/profit stay null without a merchant-entered
+    // rate — never assumed.
+    const totalNetKnown = nets.some((n) => n !== null) ? r2(nets.reduce((s2, n) => s2 + (n || 0), 0)) : null;
+    const share = (v, tot) => tot > 0 ? r2((v / tot) * 100) : 0;
+    const apps = PLATFORMS.map((p) => {
+        const v = per[p];
+        const commission = v.commission_pct === null ? null : r2(v.gross * v.commission_pct / 100);
+        return {
+            platform: p, orders: v.orders, cancelled: v.cancelled, gross: v.gross,
+            commission_pct: v.commission_pct, commission_amount: commission,
+            net: v.net, margin_pct: v.commission_pct === null ? null : r2(100 - v.commission_pct),
+            avg_order: v.avg_order, cancel_rate: v.cancel_rate, cancelled_gross: v.cancelled_gross,
+            orders_share_pct: share(v.orders, ok.length),
+            gross_share_pct: share(v.gross, gross),
+            net_share_pct: v.net === null || !totalNetKnown ? null : share(v.net, totalNetKnown),
+            net_per_order: v.net === null || !v.orders ? null : r2(v.net / v.orders),
+        };
+    });
+    const topBy = (arr, key) => {
+        const cand = arr.filter((a) => a[key] !== null && a[key] > 0).sort((x, y) => y[key] - x[key]);
+        return cand.length ? cand[0] : null;
+    };
+    const okIds = new Set(ok.map((o) => o.id));
+    const itemRows = store.find('order_items', (it) => okIds.has(it.order_id));
+    const itemMap = new Map();
+    for (const it of itemRows) {
+        const name = String(it.name || it.item_name || '').trim();
+        if (!name) continue;
+        const cur = itemMap.get(name) || { name, qty: 0, revenue: 0, orders: new Set() };
+        cur.qty += Number(it.qty || it.quantity || 1);
+        cur.revenue = r2(cur.revenue + Number(it.price || 0) * Number(it.qty || it.quantity || 1));
+        cur.orders.add(it.order_id);
+        itemMap.set(name, cur);
+    }
+    const bestSellers = [...itemMap.values()]
+        .map((x) => ({ name: x.name, qty: x.qty, revenue: x.revenue, orders: x.orders.size }))
+        .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue).slice(0, 10);
+    const insights = {
+        top_orders_app: topBy(apps, 'orders'),
+        top_gross_app: topBy(apps, 'gross'),
+        top_profit_app: topBy(apps, 'net'),
+        top_margin_app: topBy(apps.filter((a) => a.gross > 0), 'margin_pct'),
+        worst_cancel_app: topBy(apps.filter((a) => a.orders + a.cancelled >= 5), 'cancel_rate'),
+        apps: apps.slice().sort((a, b) => b.gross - a.gross),
+        best_sellers: bestSellers,
+        items_available: bestSellers.length > 0,
+        total_net_known: totalNetKnown,
+    };
     return {
-        days, from: keys[0], to: keys[keys.length - 1], customers, previous,
+        days, from: keys[0], to: keys[keys.length - 1], customers, previous, insights,
         totals: {
             orders: ok.length, cancelled: all.length - ok.length, orders_all: all.length, gross,
             avg_order: ok.length ? r2(gross / ok.length) : 0,
