@@ -16,8 +16,10 @@ const DATA_DIR = process.env.DATA_DIR || new URL('../data', import.meta.url).pat
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC_DIR = new URL('../public', import.meta.url).pathname;
 
+console.log('[tahakkum] booting');
 const store = new Store(DATA_DIR);
 await store.init();
+console.log('[tahakkum] store loaded');
 await seed(store, { quiet: true });
 // One-time rename requested by the owner (2026-12-14): the Toyou test brand
 // is the Italian Oven restaurant. Exact-name match only; no orders, rates or
