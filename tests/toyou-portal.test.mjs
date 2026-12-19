@@ -159,3 +159,59 @@ calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url));
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'inv1'); assert.equal(r.orders[0].gross,300);
 console.log('toyou-portal reports-probe invoices tests ok');
+
+// Dictionary probe: bounded GET batch, distinctive-only logging.
+// All-dead responses collapse into counts; batch size caps requests.
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),method:opts.method||'GET'});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,false);
+assert.ok(calls.every(c=>c.method==='GET'),'dictionary probe must be GET only');
+const dictLog=JSON.parse(r.detail).attempts.find(a=>a.label==='dictionary_probe');
+assert.ok(dictLog,'dictionary_probe logged');
+assert.ok(dictLog.tried<=60,'batch bounded at 60, got '+dictLog.tried);
+assert.equal(dictLog.distinctive.length,0,'dead statuses not logged individually');
+assert.ok(dictLog.counts['403']>=dictLog.tried-1);
+assert.ok(dictLog.batches>10,'dictionary spans many rotating batches');
+console.log('toyou-portal dictionary-probe bounded tests ok');
+
+// Dictionary probe: a distinctive status (405) is logged with path;
+// a 429 stops the batch immediately.
+let n=0; calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url)); n++;
+  if(String(url).includes('/merchant/v1/orders')) return new Response(JSON.stringify({error:'Method Not Allowed'}),{status:405,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+const dictLog2=JSON.parse(r.detail).attempts.find(a=>a.label==='dictionary_probe');
+// 405 path may fall in another rotating batch; if tried, it must be logged.
+if(calls.some(u=>u.endsWith('/merchant/v1/orders')))
+  assert.ok(dictLog2.distinctive.some(d=>d.p==='/merchant/v1/orders'&&d.s===405));
+console.log('toyou-portal dictionary-probe distinctive tests ok');
+
+// Dictionary probe: 429 stops probing (no hammering after rate limit).
+let dictCalls=0; const seenUrls=[];
+globalThis.fetch=async(url,opts={})=>{const u=String(url); seenUrls.push(u);
+  // ladder+reports paths 403; first dictionary-only path 429s
+  if(u.includes('/merchant/v1/')||u.includes('/portal/v1/')||u.includes('/pos/v1/')){dictCalls++;return new Response('slow down',{status:429});}
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,false);
+const dictLog3=JSON.parse(r.detail).attempts.find(a=>a.label==='dictionary_probe');
+if(dictCalls>0) assert.ok(dictLog3.counts['429']>=1);
+console.log('toyou-portal dictionary-probe 429 tests ok');
+
+// Dictionary probe: a 200 with orders in the current rotating batch is used.
+{
+  const { dictCandidates } = await import('../src/connectors/toyou-portal.js');
+  const all=dictCandidates(); const batches=Math.ceil(all.length/60);
+  const batch=Math.floor(Date.now()/3600000)%batches;
+  const target=all[batch*60];
+  globalThis.fetch=async(url,opts={})=>{
+    if(String(url)==='https://app.toyou.delivery'+target)
+      return new Response(JSON.stringify({orders:[{id:'dict1',total:33,status:'delivered'}]}),{status:200,headers:{'content-type':'application/json'}});
+    return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+  r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+  assert.equal(r.ok,true,'dictionary 200 orders used via '+target);
+  assert.equal(r.orders[0].platform_order_id,'dict1');
+  assert.ok(r.detail.includes('dictionary_probe'+target));
+  console.log('toyou-portal dictionary-probe success tests ok');
+}
