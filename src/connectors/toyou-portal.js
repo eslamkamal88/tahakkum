@@ -524,6 +524,69 @@ export async function searchProbe(headers) {
     return { attempts };
 }
 
+
+// GET search probe (2026-12-19): POST on /delivery/v1/merchant/orders/
+// {search,filter,list} returned 405 live — the pattern exists under a
+// different method. Try GET on those three with parameter variants
+// (none, page/size, from/to dates under several names, states, combined).
+// Read-only; logs status + response keys + argsFields only.
+export const GET_SEARCH_PATHS = [
+    '/delivery/v1/merchant/orders/search',
+    '/delivery/v1/merchant/orders/filter',
+    '/delivery/v1/merchant/orders/list',
+];
+export async function getSearchProbe(headers) {
+    const to = new Date(); const from = new Date(Date.now() - 30 * 864e5);
+    const f = from.toISOString(); const t = to.toISOString();
+    const states = encodeURIComponent('PLANNED,WAIT ACCEPTANCE,IN PROGRESS,READY,CANCELLED,DELIVERED,COMPLETED');
+    const variants = [
+        ['', 'none'],
+        ['?page=0&size=50', 'page_size'],
+        [`?fromDate=${f}&toDate=${t}`, 'from_to_date'],
+        [`?startDate=${f}&endDate=${t}`, 'start_end_date'],
+        [`?from-date-time=${f}&to-date-time=${t}`, 'from_to_datetime'],
+        [`?states=${states}`, 'states'],
+        [`?page=0&size=50&fromDate=${f}&toDate=${t}&states=${states}`, 'combined'],
+    ];
+    const attempts = [];
+    const extractList = (d) => {
+        if (Array.isArray(d)) return d;
+        if (!d || typeof d !== 'object') return null;
+        for (const k of ['orders', 'content', 'items', 'records', 'transactions', 'invoices', 'data', 'result']) {
+            if (Array.isArray(d[k])) return d[k];
+            if (d[k] && typeof d[k] === 'object') { const inner = extractList(d[k]); if (inner) return inner; }
+        }
+        return null;
+    };
+    for (const path of GET_SEARCH_PATHS) {
+        for (const [qs, variant] of variants) {
+            let r;
+            try {
+                r = await fetch(`${HOST}${path}${qs}`, { headers, signal: AbortSignal.timeout(15000) });
+            } catch { attempts.push({ p: path, v: variant, error: 'portal_unreachable' }); continue; }
+            const text = await r.text().catch(() => '');
+            let d = null;
+            try { d = JSON.parse(text); } catch { /* non-JSON */ }
+            const shape = safeErrorShape(text, r.headers.get('content-type'));
+            attempts.push({
+                p: path, v: variant, s: r.status,
+                ...(d && typeof d === 'object' ? { k: Array.isArray(d) ? ['[]', ...(d[0] && typeof d[0] === 'object' ? Object.keys(d[0]).slice(0, 15) : [])] : Object.keys(d).slice(0, 15) } : { body: shape.body }),
+                ...(shape.argsFields ? { argsFields: shape.argsFields } : {}),
+                ...(shape.code ? { code: shape.code } : {}),
+            });
+            if (r.status === 429) return { attempts };
+            if (!r.ok || !d) continue;
+            const list = extractList(d);
+            if (list && list.length) {
+                const orders = mapOrders(list);
+                if (orders.length) return { attempts, orders, via: 'get_search_probe' + path + '?' + variant };
+            }
+            if (list && list.length === 0) return { attempts, orders: [], via: 'get_search_probe' + path + '?' + variant };
+        }
+    }
+    return { attempts };
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -708,6 +771,11 @@ export function toyouPortal() {
             seen.push({ label: 'search_probe', attempts: sp.attempts });
             if (sp.orders) {
                 return { ok: true, orders: sp.orders, detail: JSON.stringify({ via: sp.via, attempts: seen, token: tokenShape }) };
+            }
+            const gp = await getSearchProbe(browser);
+            seen.push({ label: 'get_search_probe', attempts: gp.attempts });
+            if (gp.orders) {
+                return { ok: true, orders: gp.orders, detail: JSON.stringify({ via: gp.via, attempts: seen, token: tokenShape }) };
             }
             if (readSecret) {
                 const tv = await tokenVariantProbe(account, readSecret, tokenShape['y-auth']);
