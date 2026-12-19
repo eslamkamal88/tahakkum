@@ -456,6 +456,74 @@ export async function dictionaryProbe(headers, { batchSize = 60, delayMs = 0, st
     return { batch, batches, tried, counts, distinctive };
 }
 
+// POST search probe (2026-12-19): the GET dictionary (~2,775 paths) was
+// swept live with no distinctive hit, yet the portal Orders page shows
+// orders with date/state filters — most likely a POST search. Probe
+// candidate */search|filter|list routes with FILTER-ONLY bodies (dates,
+// page, states; never items/products, so nothing can be created — the
+// known create route /delivery/v2/merchant/orders is deliberately NOT
+// in this list). Logs status + response keys + argsFields only.
+export const SEARCH_PATHS = [
+    '/delivery/v1/merchant/orders/search', '/delivery/v2/merchant/orders/search',
+    '/delivery/v1/orders/search', '/delivery/v2/orders/search',
+    '/delivery/v1/merchant/orders/filter', '/delivery/v1/merchant/orders/list',
+    '/merchant-reports/v1/orders/search', '/merchant-reports/v1/merchant/orders/search',
+    '/merchant-reports/v1/transactions/search', '/merchant-reports/v1/invoices/search',
+    '/reports/v1/merchant/orders/search', '/reports/v1/orders/search',
+    '/catalog/v1/merchant/orders/search', '/catalog/v1/merchantuser/orders/search',
+    '/portal/v1/merchant/orders/search', '/merchant-portal/v1/merchant/orders/search',
+    '/merchant/v1/orders/search', '/pos/v1/orders/search',
+    '/order/v1/merchant/orders/search', '/orders/v1/merchant/orders/search',
+];
+export async function searchProbe(headers) {
+    const to = new Date(); const from = new Date(Date.now() - 30 * 864e5);
+    const body = {
+        fromDate: from.toISOString(), toDate: to.toISOString(),
+        startDate: from.toISOString(), endDate: to.toISOString(),
+        page: 0, size: 50, states: [], statuses: [],
+    };
+    const attempts = [];
+    const extractList = (d) => {
+        if (Array.isArray(d)) return d;
+        if (!d || typeof d !== 'object') return null;
+        for (const k of ['orders', 'content', 'items', 'records', 'transactions', 'invoices', 'data', 'result']) {
+            if (Array.isArray(d[k])) return d[k];
+            if (d[k] && typeof d[k] === 'object') { const inner = extractList(d[k]); if (inner) return inner; }
+        }
+        return null;
+    };
+    for (const path of SEARCH_PATHS) {
+        let r;
+        try {
+            r = await fetch(`${HOST}${path}`, {
+                method: 'POST',
+                headers: { ...headers, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(15000),
+            });
+        } catch { attempts.push({ p: path, error: 'portal_unreachable' }); continue; }
+        const text = await r.text().catch(() => '');
+        let d = null;
+        try { d = JSON.parse(text); } catch { /* non-JSON */ }
+        const shape = safeErrorShape(text, r.headers.get('content-type'));
+        attempts.push({
+            p: path, s: r.status,
+            ...(d && typeof d === 'object' ? { k: Array.isArray(d) ? ['[]', ...(d[0] && typeof d[0] === 'object' ? Object.keys(d[0]).slice(0, 15) : [])] : Object.keys(d).slice(0, 15) } : { body: shape.body }),
+            ...(shape.argsFields ? { argsFields: shape.argsFields } : {}),
+            ...(shape.code ? { code: shape.code } : {}),
+        });
+        if (r.status === 429) break;
+        if (!r.ok || !d) continue;
+        const list = extractList(d);
+        if (list && list.length) {
+            const orders = mapOrders(list);
+            if (orders.length) return { attempts, orders, via: 'search_probe' + path };
+        }
+        if (list && list.length === 0) return { attempts, orders: [], via: 'search_probe' + path };
+    }
+    return { attempts };
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -635,6 +703,11 @@ export function toyouPortal() {
             seen.push({ label: 'dictionary_probe', batch: dp.batch, batches: dp.batches, nextBatch: manual ? nextManualDictBatch : null, tried: dp.tried, counts: dp.counts, distinctive: dp.distinctive });
             if (dp.orders && (dp.orders.length || dp.salesSummary)) {
                 return { ok: true, orders: dp.orders, ...(dp.salesSummary ? { salesSummary: dp.salesSummary } : {}), detail: JSON.stringify({ via: dp.via, attempts: seen, token: tokenShape }) };
+            }
+            const sp = await searchProbe(browser);
+            seen.push({ label: 'search_probe', attempts: sp.attempts });
+            if (sp.orders) {
+                return { ok: true, orders: sp.orders, detail: JSON.stringify({ via: sp.via, attempts: seen, token: tokenShape }) };
             }
             if (readSecret) {
                 const tv = await tokenVariantProbe(account, readSecret, tokenShape['y-auth']);
