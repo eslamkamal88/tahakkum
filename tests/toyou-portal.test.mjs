@@ -18,3 +18,11 @@ calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url)); return 
 r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,true); assert.equal(r.orders.length,1); assert.equal(calls.length,1);
 console.log('toyou-portal tests ok');
+// new candidate routes are tried and a reports-route success is used
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url));
+  if(String(url).includes('/merchant-reports/')) return new Response(JSON.stringify({orders:[{id:'r1',total:25,status:'completed'}]}),{status:200,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'r1');
+assert.ok(calls.some(u=>u.includes('/delivery/v2/merchant/orders')));
+console.log('toyou-portal candidate-route tests ok');

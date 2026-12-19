@@ -74,7 +74,14 @@ export function startScheduler(store, log = console.log) {
 
     async function tick() {
         // Suspended/expired clients stop syncing until renewed.
-        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending') && !(a.platform === 'toyou' && a.last_error === 'orders_http_403') && !tenantLicenseBlocked(a.brand_id));
+        // ToYou 403 accounts are retried at most every 6 hours (not never):
+        // a gateway-side refusal can lift, and a deploy with new routes must
+        // get one live attempt without a human pressing sync. Manual pull
+        // from the UI always runs immediately regardless.
+        const accounts = store.find('platform_accounts', (a) => (a.status === 'active' || a.status === 'pending' || (a.platform === 'toyou' && a.status === 'needs_setup'))
+            && !(a.platform === 'toyou' && a.last_error === 'orders_http_403'
+                && a.last_sync_at && Date.now() - new Date(a.last_sync_at).getTime() < 6 * 3600 * 1000)
+            && !tenantLicenseBlocked(a.brand_id));
         for (const acc of accounts) await syncAccount(acc);
         await weeklyReports();
     }
