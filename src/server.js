@@ -1070,7 +1070,7 @@ const server = http.createServer(async (req, res) => {
             const row = store.insert('pull_requests', { brand_id: pullReqMatch[1], account_id: acc.id, platform: acc.platform, status: 'pending', requested_at: new Date().toISOString(), requested_by: user.email });
             await store.flush();
             let result = null;
-            try { result = await scheduler.syncAccount(acc); } catch (e) { result = { ok: false, reason: 'connector_exception' }; }
+            try { result = await scheduler.syncAccount(acc, { manual: true }); } catch (e) { result = { ok: false, reason: 'connector_exception' }; }
             if (result && result.ok) {
                 const fresh = store.one('platform_accounts', (a) => a.id === acc.id);
                 store.update('pull_requests', row.id, { status: 'done', finished_at: new Date().toISOString(), result: { server: true, rows: (fresh && fresh.last_rows) || 0 } });
@@ -1090,7 +1090,7 @@ const server = http.createServer(async (req, res) => {
             if (!canAccess(syncMatch[1])) return send(res, 403, { error: 'forbidden' });
             const acc = store.one('platform_accounts', (a) => a.id === syncMatch[2] && a.brand_id === syncMatch[1]);
             if (!acc) return send(res, 404, { error: 'not_found' });
-            const result = await scheduler.syncAccount(acc);
+            const result = await scheduler.syncAccount(acc, { manual: true });
             const fresh = store.one('platform_accounts', (a) => a.id === acc.id);
             return send(res, 200, { ok: !!(result && result.ok), reason: result && result.reason || null, rows: fresh.last_rows || 0, last_sync_at: fresh.last_sync_at, last_error: fresh.last_error || null });
         }
