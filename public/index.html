@@ -451,7 +451,7 @@ async function selectBrand(id) {
 
 const SRC_AR = { real:'حقيقي', real_no_orders:'حقيقي (لا طلبات في الفترة)', demo:'تجريبي', not_connected:'غير مربوط', connected_not_working:'مربوط ولا يسحب بيانات' };
 const SRC_CLS = { real:'active', real_no_orders:'active', demo:'pending', not_connected:'broken', connected_not_working:'broken' };
-const AN_TABS = [['dashboard','لوحة المعلومات'],['sales','المبيعات'],['operations','العمليات'],['orders','الطلبات'],['customers','العملاء'],['rewards','المكافآت']];
+const AN_TABS = [['dashboard','لوحة المعلومات'],['insights','الأكثر مبيعًا والمكسب'],['sales','المبيعات'],['operations','العمليات'],['orders','الطلبات'],['customers','العملاء'],['rewards','المكافآت']];
 const WD_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
 let anTab = 'dashboard', anDays = 7, anFilter = { platform: '', status: '', q: '' }, anData = null;
 const fmt = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
@@ -488,6 +488,26 @@ function renderAnalytics() {
         h = `<div class="band" style="grid-template-columns:repeat(4,1fr)"><div><b>${t.orders}</b>الطلبات المكتملة</div><div><b>${fmt(t.gross)}</b>المبيعات قبل النسبة (ر.س)</div><div><b>${t.cancelled}</b>الملغي (من إجمالي ${t.orders_all})</div><div><b>${fmt(t.avg_order)}</b>متوسط الطلب</div></div>` +
             `<div class="mut">الفترة: ${d.from} إلى ${d.to}${d.previous ? ` · مقارنة بالفترة السابقة (${d.previous.from} إلى ${d.previous.to}): المبيعات ${d.previous.gross_change_pct === null ? '—' : (d.previous.gross_change_pct >= 0 ? '▲ +' : '▼ ') + d.previous.gross_change_pct + '%'}، الطلبات ${d.previous.orders_change_pct === null ? '—' : (d.previous.orders_change_pct >= 0 ? '▲ +' : '▼ ') + d.previous.orders_change_pct + '%'}` : ''}</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}` +
             `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>الطلبات</th><th>المبيعات</th></tr></thead><tbody>${perAppTable(d, [(v) => v.orders, (v) => fmt(v.gross)])}</tbody></table></div>`;
+    } else if (anTab === 'insights') {
+        const ins = d.insights || { apps: [], best_sellers: [] };
+        const appName = (a) => a ? (PLATFORM_AR[a.platform] || a.platform) : '—';
+        const card = (label, a, val) => `<div><b>${appName(a)}</b>${label}${a ? `<div class="mut">${val(a)}</div>` : ''}</div>`;
+        h = `<div class="band" style="grid-template-columns:repeat(4,1fr)">` +
+            card('أعلى تطبيق طلبات', ins.top_orders_app, (a) => `${a.orders} طلب (${a.orders_share_pct}%)`) +
+            card('أعلى تطبيق مبيعات', ins.top_gross_app, (a) => `${fmt(a.gross)} ر.س (${a.gross_share_pct}%)`) +
+            card('أعلى تطبيق مكسبًا بعد النسبة', ins.top_profit_app, (a) => `${fmt(a.net)} ر.س صافي`) +
+            card('أعلى هامش ربح', ins.top_margin_app, (a) => `${a.margin_pct}% بعد نسبة ${a.commission_pct}%`) +
+            `</div>` +
+            (ins.worst_cancel_app ? `<div class="warnnote">⚠ أعلى إلغاء: ${appName(ins.worst_cancel_app)} بنسبة ${ins.worst_cancel_app.cancel_rate}% وقيمة ملغي ${fmt(ins.worst_cancel_app.cancelled_gross)} ر.س</div>` : '') +
+            `<div class="subh">مقارنة التطبيقات: الربح والخسارة حسب النسبة</div>` +
+            `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>طلبات</th><th>حصة الطلبات %</th><th>قبل النسبة</th><th>النسبة %</th><th>قيمة النسبة</th><th>الصافي (المكسب)</th><th>هامش الربح %</th><th>صافي/طلب</th><th>قيمة الملغي (خسارة)</th></tr></thead><tbody>` +
+            ins.apps.map((a) => `<tr><td>${PLATFORM_AR[a.platform] || a.platform}</td><td>${a.orders}</td><td>${a.orders_share_pct}%</td><td>${fmt(a.gross)}</td><td>${a.commission_pct === null ? '<span class="mut">أدخل النسبة</span>' : a.commission_pct + '%'}</td><td>${a.commission_amount === null ? '-' : fmt(a.commission_amount)}</td><td><b>${a.net === null ? '-' : fmt(a.net)}</b></td><td>${a.margin_pct === null ? '-' : a.margin_pct + '%'}</td><td>${a.net_per_order === null ? '-' : fmt(a.net_per_order)}</td><td>${fmt(a.cancelled_gross)}</td></tr>`).join('') +
+            `</tbody></table></div>` +
+            `<div class="subh">الأصناف الأكثر مبيعًا</div>` +
+            (ins.items_available
+                ? `<div class="tblwrap"><table><thead><tr><th>الصنف</th><th>الكمية</th><th>في كم طلب</th><th>الإيراد (ر.س)</th></tr></thead><tbody>` +
+                  ins.best_sellers.map((x) => `<tr><td>${String(x.name).replace(/</g, '&lt;')}</td><td>${x.qty}</td><td>${x.orders}</td><td>${fmt(x.revenue)}</td></tr>`).join('') + `</tbody></table></div>`
+                : `<div class="demonote">بيانات الأصناف غير متاحة بعد من سحب التطبيقات الحالي، فلا نعرض أصنافًا مخترعة. أول ما تتوفر أصناف الطلبات من أي تطبيق هتظهر هنا تلقائيًا مرتبة بالأكثر مبيعًا.</div>`);
     } else if (anTab === 'sales') {
         h = `<div class="tblwrap"><table><thead><tr><th>التطبيق</th><th>المصدر</th><th>المبيعات قبل النسبة</th><th>النسبة %</th><th>بعد النسبة</th><th>متوسط الطلب</th></tr></thead><tbody>${perAppTable(d, [(v) => fmt(v.gross), (v) => v.commission_pct === null ? '<span class="mut">-</span>' : v.commission_pct, (v) => v.net === null ? '<span class="mut">-</span>' : fmt(v.net), (v) => fmt(v.avg_order)])}</tbody><tfoot><tr><td><b>الإجمالي</b></td><td></td><td><b>${fmt(t.gross)}</b></td><td></td><td>${t.net === null ? '<span class="mut">أدخل النسبة ليظهر الصافي</span>' : `<b>${fmt(t.net)}</b>${t.net_partial ? ' <span class="mut">(جزئي: تطبيقات لها نسبة فقط)</span>' : ''}`}</td><td><b>${fmt(t.avg_order)}</b></td></tr></tfoot></table></div>` +
             `<div class="subh">المبيعات اليومية (كل التطبيقات)</div>${barSvg(d.series.map((s) => s.gross), d.series.map((s) => s.day.slice(5)))}`;
@@ -1069,6 +1089,7 @@ const I18N = [
 ['تعذر إنشاء العميل. راجع البيانات.','Could not create the client. Check the details.'],
 ['كلمة المرور الجديدة (١٠ أحرف على الأقل)','New password (at least 10 characters)'],
 
+['الأكثر مبيعًا والمكسب','Best sellers & profit'],['أعلى تطبيق طلبات','Top app by orders'],['أعلى تطبيق مبيعات','Top app by sales'],['أعلى تطبيق مكسبًا بعد النسبة','Top app by profit after commission'],['أعلى هامش ربح','Highest profit margin'],['مقارنة التطبيقات: الربح والخسارة حسب النسبة','App comparison: profit & loss by commission'],['حصة الطلبات %','Orders share %'],['قيمة النسبة','Commission amount'],['الصافي (المكسب)','Net (profit)'],['هامش الربح %','Margin %'],['صافي/طلب','Net/order'],['قيمة الملغي (خسارة)','Cancelled value (loss)'],['الأصناف الأكثر مبيعًا','Best-selling items'],['الصنف','Item'],['الكمية','Qty'],['في كم طلب','In orders'],['الإيراد (ر.س)','Revenue (SAR)'],['أدخل النسبة','Enter rate'],['أعلى إلغاء:','Highest cancellations:'],['بيانات الأصناف غير متاحة بعد من سحب التطبيقات الحالي، فلا نعرض أصنافًا مخترعة. أول ما تتوفر أصناف الطلبات من أي تطبيق هتظهر هنا تلقائيًا مرتبة بالأكثر مبيعًا.','Item-level data is not available from current app pulling yet, so we show no invented items. Once order items arrive from any app they will appear here ranked by best sellers.'],
 ];
 let lang = localStorage.getItem('tahakkum_lang') || 'ar';
 const origText = new WeakMap();
