@@ -15,9 +15,9 @@ const NOTES = {
     hungerstation: 'Prefer official Partner API (catalog, orders, promotions). Portal fallback: partner-app.hungerstation.com.',
     jahez: 'Credential login to portal.jahez.net; order history via the portal JSON API (mapped live 2026-12-07). Official alternative: integration-portal.jahez.net (needs Secret Code + API key from integration@jahez.net).',
     toyou: 'Merchant public API, official sample client on GitHub. Portal fallback: merchant.toyou.io.',
-    keeta: 'Open platform with merchant access tokens (api-docs.mykeeta.com). Portal fallback: merchant.mykeeta.com.',
-    ninja: 'No public partner docs found. Seller portal: ninjasellers.com.',
-    chefz: 'No public partner docs found. Merchant portal: thechefz.co.',
+    keeta: 'Orders via merchant.mykeeta.com/api/order/getWebOrders mapped from portal bundles; passport login captcha/SMS guarded.',
+    ninja: 'Credential login admin.ananinja.com/users/login; orders food-vendor-portal.ananinja.com/restaurants/orders mapped from portal bundle.',
+    chefz: 'Yii portal portal.thechefz.co session login (reCAPTCHA); orders via authenticated portal routes.',
 };
 
 function stub(platform) {
@@ -82,6 +82,18 @@ export async function getConnector(platform) {
     if (platform === 'jahez' && process.env.JZ_PORTAL !== '0') {
         const { jahezPortal } = await import('./jahez-portal.js');
         return jahezPortal();
+    }
+    if (platform === 'keeta' && process.env.KT_PORTAL !== '0') {
+        const { keetaPortal } = await import('./keeta-portal.js');
+        return keetaPortal();
+    }
+    if (platform === 'ninja' && process.env.NJ_PORTAL !== '0') {
+        const { ninjaPortal } = await import('./ninja-portal.js');
+        return ninjaPortal();
+    }
+    if (platform === 'chefz' && process.env.CZ_PORTAL !== '0') {
+        const { chefzPortal } = await import('./chefz-portal.js');
+        return chefzPortal();
     }
     return stub(platform);
 }
