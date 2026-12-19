@@ -350,7 +350,7 @@ async function reportsProbe(headers) {
     return { attempts };
 }
 
-// Systematic dictionary probe (2026-12-19, Eslam direction: find a way).
+// Systematic dictionary probe (2026-12-19).
 // Guessing one route at a time failed; instead sweep a dictionary of
 // service prefixes x portal resources x versions, GET only, in bounded
 // rotating batches (one batch per sync, batch index rotates hourly so
