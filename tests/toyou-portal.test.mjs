@@ -73,3 +73,28 @@ assert.ok(sent.some(f=>f.includes('destination:notifications-SECRET-MERCHANT-ID-
 assert.ok(sent.every(f=>!f.startsWith('SEND')),'never SEND on the socket');
 assert.ok(!r.detail.includes('SECRET-MERCHANT-ID')); assert.ok(!r.detail.includes(token));
 console.log('toyou-portal websocket stomp tests ok');
+
+// STOMP auth variants: query-token connections are denied, but CONNECT
+// with Authorization header is accepted and MESSAGE orders are used.
+// Also: y-auth roles are logged (names only) for the 403 analysis.
+const token2=`${b64({alg:'none'})}.${b64({'merchant-id':'SECRET-MERCHANT-ID-123456789','y-auth':'MERCHANT,MERCHANT_PORTAL_REPORTS',iat:100,exp:3700})}.sig`;
+sent=[];
+globalThis.WebSocket=class{
+  constructor(u){this.u=u;setTimeout(()=>this.onopen&&this.onopen(),0);}
+  send(f){sent.push(f);
+    if(f.startsWith('CONNECT')){
+      if(f.includes('Authorization:Bearer ')) setTimeout(()=>this.onmessage&&this.onmessage({data:'CONNECTED\nversion:1.2\n\n\0'}),0);
+      else setTimeout(()=>this.onmessage&&this.onmessage({data:'ERROR\nmessage:Access is denied\n\n\0'}),0);
+    }
+    if(f.startsWith('SUBSCRIBE'))
+      setTimeout(()=>this.onmessage&&this.onmessage({data:'MESSAGE\n\n'+JSON.stringify({orders:[{id:'w2',total:55,status:'delivered'}]})+'\0'}),0);}
+  close(){}};
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url));
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token2}});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'w2');
+assert.ok(r.detail.includes('auth_connect_authorization_bearer'));
+assert.ok(r.detail.includes('MERCHANT_PORTAL_REPORTS'));
+assert.ok(sent.every(f=>!f.startsWith('SEND')),'never SEND on the socket');
+assert.ok(!r.detail.includes('SECRET-MERCHANT-ID')); assert.ok(!r.detail.includes(token2));
+console.log('toyou-portal stomp auth-variant tests ok');

@@ -112,7 +112,7 @@ function tokenClaimShape(token) {
     try {
         const payload = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString());
         const shape = { claimKeys: Object.keys(payload).sort() };
-        for (const k of ['aud', 'iss', 'scope', 'scp', 'roles', 'role', 'type', 'token_type']) {
+        for (const k of ['aud', 'iss', 'scope', 'scp', 'roles', 'role', 'type', 'token_type', 'y-auth', 'authorities', 'permissions']) {
             if (payload[k] !== undefined) shape[k] = payload[k];
         }
         if (payload.exp && payload.iat) shape.lifetimeSec = payload.exp - payload.iat;
@@ -130,34 +130,27 @@ function tokenClaimShape(token) {
 // Never SENDs anything; only CONNECT + SUBSCRIBE. A CONNECTED frame
 // proves the token is accepted somewhere; MESSAGE payloads are mapped
 // if they carry orders, otherwise only their shape is logged.
-async function stompNotificationsProbe(token, merchantId, waitMs = 3500) {
-    if (typeof WebSocket === 'undefined') return { label: 'websocket_stomp_notifications', error: 'websocket_unavailable' };
-    const url = `wss://app.toyou.delivery/websocket/ws?access_token=${encodeURIComponent('Bearer ' + token)}`;
+async function stompAttempt({ label, url, connectHeaders = '', destination }, waitMs = 2500) {
     return await new Promise((resolve) => {
         let ws; let settled = false; let connected = false; const messages = [];
         const finish = (extra) => {
             if (settled) return; settled = true;
             try { ws && ws.close(); } catch { /* ignore */ }
-            resolve({ label: 'websocket_stomp_notifications', connected, messages, ...extra });
+            resolve({ label, connected, ...(messages.length ? { messages } : {}), ...extra });
         };
-        const timer = setTimeout(() => finish({}), waitMs);
+        const timer = setTimeout(() => finish(connected ? { subscribed: true } : { error: 'websocket_timeout' }), waitMs);
         try { ws = new WebSocket(url); } catch { clearTimeout(timer); return finish({ error: 'websocket_unreachable' }); }
         ws.onopen = () => {
-            try { ws.send('CONNECT\naccept-version:1.2\nheart-beat:0,0\n\n\0'); } catch { /* ignore */ }
+            try { ws.send(`CONNECT\naccept-version:1.2\nheart-beat:0,0\n${connectHeaders}\n\0`); } catch { /* ignore */ }
         };
         ws.onmessage = (ev) => {
             const frame = String(ev.data || '');
             const head = frame.split('\n')[0].trim();
             if (head === 'CONNECTED') {
                 connected = true;
-                const dests = merchantId
-                    ? [`notifications-${merchantId}`, `/topic/notifications-${merchantId}`, '/user/queue/notifications']
-                    : ['/user/queue/notifications'];
-                dests.forEach((d, i) => {
-                    try { ws.send(`SUBSCRIBE\nid:sub-${i}\ndestination:${d}\nack:auto\n\n\0`); } catch { /* ignore */ }
-                });
-                // Give pushed notifications a brief chance to arrive.
-                setTimeout(() => { clearTimeout(timer); finish({}); }, 1500);
+                try { ws.send(`SUBSCRIBE\nid:sub-0\ndestination:${destination}\nack:auto\n\n\0`); } catch { /* ignore */ }
+                // No ERROR within this window = subscription accepted.
+                setTimeout(() => { clearTimeout(timer); finish({ subscribed: true }); }, 900);
             } else if (head === 'MESSAGE') {
                 const body = frame.slice(frame.indexOf('\n\n') + 2).replace(/\0.*$/s, '');
                 let data = null;
@@ -166,19 +159,69 @@ async function stompNotificationsProbe(token, merchantId, waitMs = 3500) {
                     : (data && (data.orders || data.content || data.items)) || null;
                 if (Array.isArray(list) && list.length) {
                     clearTimeout(timer);
-                    finish({ orders: mapOrders(list) });
+                    finish({ subscribed: true, orders: mapOrders(list) });
                 } else {
                     messages.push(data && typeof data === 'object'
                         ? { keys: Object.keys(data).slice(0, 20) } : { body: 'non_json' });
                 }
             } else if (head === 'ERROR') {
                 clearTimeout(timer);
-                finish({ error: 'stomp_access_denied' });
+                const m = frame.match(/^message:(.+)$/m);
+                const clean = m ? m[1].replace(/[A-Za-z0-9_-]{24,}/g, '<redacted>').replace(/\d{6,}/g, '<redacted>').slice(0, 120) : null;
+                finish({ error: 'stomp_access_denied', ...(clean ? { stompMessage: clean } : {}) });
             }
         };
         ws.onerror = () => { clearTimeout(timer); finish({ error: 'websocket_unreachable' }); };
-        ws.onclose = () => { clearTimeout(timer); finish({}); };
+        ws.onclose = () => { clearTimeout(timer); finish(connected ? { subscribed: true } : {}); };
     });
+}
+
+// Live 2026-12-19: query access_token=Bearer CONNECTED, then
+// stomp_access_denied after subscribing to three destinations at once --
+// unknown whether auth shape or a destination was denied. Isolate:
+// one destination per connection, then alternate CONNECT auth shapes
+// (Authorization header, login/passcode, raw token) on the standard
+// Spring user destination. Read-only: CONNECT + SUBSCRIBE, never SEND.
+// Labels use {merchantId} placeholder so ids never reach logs.
+async function stompNotificationsProbe(token, merchantId) {
+    if (typeof WebSocket === 'undefined') return { label: 'websocket_stomp_notifications', error: 'websocket_unavailable' };
+    const base = 'wss://app.toyou.delivery/websocket/ws';
+    const queryBearer = `${base}?access_token=${encodeURIComponent('Bearer ' + token)}`;
+    const dests = merchantId ? [
+        ['dest_notifications_id', `notifications-${merchantId}`],
+        ['dest_topic_notifications_id', `/topic/notifications-${merchantId}`],
+        ['dest_user_queue_notifications', '/user/queue/notifications'],
+        ['dest_queue_notifications_id', `/queue/notifications-${merchantId}`],
+        ['dest_exchange_topic_notifications_id', `/exchange/amq.topic/notifications-${merchantId}`],
+        ['dest_topic_orders_id', `/topic/orders-${merchantId}`],
+        ['dest_user_queue_orders', '/user/queue/orders'],
+    ] : [['dest_user_queue_notifications', '/user/queue/notifications']];
+    const plan = dests.map(([label, destination]) => ({ label, url: queryBearer, destination }));
+    const userDest = '/user/queue/notifications';
+    plan.push(
+        { label: 'auth_query_raw_token', url: `${base}?access_token=${encodeURIComponent(token)}`, destination: userDest },
+        { label: 'auth_connect_authorization_bearer', url: base, connectHeaders: `Authorization:Bearer ${token}\n`, destination: userDest },
+        { label: 'auth_connect_authorization_raw', url: base, connectHeaders: `Authorization:${token}\n`, destination: userDest },
+        { label: 'auth_query_bearer_plus_connect_authorization', url: queryBearer, connectHeaders: `Authorization:Bearer ${token}\n`, destination: userDest },
+        { label: 'auth_login_passcode_token', url: base, connectHeaders: `login:${token}\npasscode:${token}\n`, destination: userDest },
+        { label: 'auth_login_access_token_passcode_token', url: base, connectHeaders: `login:access_token\npasscode:${token}\n`, destination: userDest },
+    );
+    const attempts = [];
+    for (const step of plan) {
+        const r = await stompAttempt(step);
+        const { orders, ...rest } = r;
+        attempts.push(rest);
+        if (orders && orders.length) {
+            return { label: 'websocket_stomp_notifications', connected: true, via: step.label, attempts, orders };
+        }
+    }
+    return {
+        label: 'websocket_stomp_notifications',
+        connected: attempts.some((a) => a.connected),
+        ...(attempts.some((a) => a.subscribed) ? { subscribed: attempts.filter((a) => a.subscribed).map((a) => a.label) } : {}),
+        ...(attempts.every((a) => a.error) ? { error: 'stomp_access_denied' } : {}),
+        attempts,
+    };
 }
 
 export function toyouPortal() {
@@ -347,9 +390,9 @@ export function toyouPortal() {
             }
             const wsProbe = await stompNotificationsProbe(session.authToken, merchantId);
             if (wsProbe.orders && wsProbe.orders.length) {
-                return { ok: true, orders: wsProbe.orders, detail: JSON.stringify({ via: wsProbe.label, attempts: seen, token: tokenShape }) };
+                return { ok: true, orders: wsProbe.orders, detail: JSON.stringify({ via: wsProbe.via || wsProbe.label, wsAttempts: wsProbe.attempts || [], attempts: seen, token: tokenShape }) };
             }
-            seen.push({ label: wsProbe.label, connected: wsProbe.connected, ...(wsProbe.error ? { error: wsProbe.error } : {}), ...(wsProbe.messages && wsProbe.messages.length ? { messages: wsProbe.messages } : {}) });
+            seen.push({ label: wsProbe.label, connected: wsProbe.connected, ...(wsProbe.subscribed ? { subscribed: wsProbe.subscribed } : {}), ...(wsProbe.error ? { error: wsProbe.error } : {}), attempts: wsProbe.attempts || [] });
             // Preserve the portal endpoint's status as the headline reason; a
             // later fallback (e.g. publicorders 404) must not mask it.
             const portal = seen.find((a) => a.label === 'delivery_no_params_minimal' && a.status);
