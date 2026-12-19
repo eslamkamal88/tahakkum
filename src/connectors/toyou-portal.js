@@ -289,6 +289,67 @@ async function tokenVariantProbe(account, readSecret, baseYAuth) {
     return { attempts };
 }
 
+// Token variants all mint the same y-auth roles (live 2026-12-19), but
+// those roles DO include MERCHANT_PORTAL_REPORTS and
+// MERCHANT_PORTAL_INVOICES, and /merchant-reports is a live service
+// (501 "Resource not found" for wrong sub-paths, prefix stripped before
+// routing). Probe candidate reports/invoices routes under both
+// /merchant-reports/ and /reports/, GET only, logging status + response
+// KEYS only (never values). A 200 carrying an orders/invoices list is
+// mapped as the pull result; a 200 carrying sales aggregates is returned
+// as salesSummary (values to the caller only, keys only in detail/logs).
+async function reportsProbe(headers) {
+    const names = ['sales', 'summary', 'invoices', 'transactions', 'report', 'dashboard',
+        'statistics', 'merchant/summary', 'merchant/sales', 'merchant/invoices',
+        'sales-summary', 'invoice'];
+    const paths = [];
+    for (const n of names) paths.push(`/merchant-reports/v1/${n}`, `/reports/v1/${n}`);
+    for (const n of ['sales', 'summary', 'invoices', 'transactions', 'dashboard', 'statistics'])
+        paths.push(`/merchant-reports/${n}`);
+    const attempts = [];
+    const shapeKeys = (d) => Array.isArray(d)
+        ? ['[]', ...(d[0] && typeof d[0] === 'object' ? Object.keys(d[0]).slice(0, 15) : [])]
+        : (d && typeof d === 'object' ? Object.keys(d).slice(0, 15) : []);
+    const extractList = (d) => {
+        if (Array.isArray(d)) return d;
+        if (!d || typeof d !== 'object') return null;
+        for (const k of ['orders', 'content', 'items', 'records', 'transactions', 'invoices', 'data', 'result']) {
+            if (Array.isArray(d[k])) return d[k];
+            if (d[k] && typeof d[k] === 'object') { const inner = extractList(d[k]); if (inner) return inner; }
+        }
+        return null;
+    };
+    const extractSales = (d, depth = 0, out = {}) => {
+        if (!d || typeof d !== 'object' || depth > 3) return out;
+        for (const [k, v] of Object.entries(d)) {
+            if (typeof v === 'number' && /sales|revenue|amount|commission|payout|orders|count|total/i.test(k)
+                && !/id|page|size|index/i.test(k)) out[k] = v;
+            else if (v && typeof v === 'object' && !Array.isArray(v)) extractSales(v, depth + 1, out);
+        }
+        return out;
+    };
+    for (const path of paths) {
+        let r;
+        try { r = await fetch(`${HOST}${path}`, { method: 'GET', headers, signal: AbortSignal.timeout(15000) }); }
+        catch { attempts.push({ p: path, error: 'portal_unreachable' }); continue; }
+        const text = await r.text().catch(() => '');
+        let d = null;
+        try { d = JSON.parse(text); } catch { /* non-JSON */ }
+        attempts.push({ p: path, s: r.status, ...(d ? { k: shapeKeys(d) } : { body: text ? 'non_json' : 'empty' }) });
+        if (r.status === 429) break;
+        if (!r.ok || !d) continue;
+        const list = extractList(d);
+        if (list && list.length) {
+            const orders = mapOrders(list);
+            if (orders.length) return { attempts, orders, via: 'reports_probe' + path };
+        }
+        const sales = extractSales(d);
+        if (Object.keys(sales).length) return { attempts, orders: [], salesSummary: sales, via: 'reports_probe' + path };
+        // 200 with no recognizable sales/orders data: keep probing, keys logged.
+    }
+    return { attempts };
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -452,6 +513,11 @@ export function toyouPortal() {
                 if (r.status === 401 && attempt.label === 'delivery_no_params_minimal') {
                     return { ok: false, reason: 'session_expired', orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
                 }
+            }
+            const rp = await reportsProbe(browser);
+            seen.push({ label: 'reports_probe', attempts: rp.attempts });
+            if (rp.orders && (rp.orders.length || rp.salesSummary)) {
+                return { ok: true, orders: rp.orders, ...(rp.salesSummary ? { salesSummary: rp.salesSummary } : {}), detail: JSON.stringify({ via: rp.via, attempts: seen, token: tokenShape }) };
             }
             if (readSecret) {
                 const tv = await tokenVariantProbe(account, readSecret, tokenShape['y-auth']);

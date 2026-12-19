@@ -10,7 +10,7 @@ let r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}}
 assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403'); // not masked by publicorders 404
 assert.equal(calls[0].url,'https://app.toyou.delivery/delivery/v1/merchant/orders');
 assert.deepEqual(Object.keys(calls[0].headers).sort(),['Accept','Authorization']);
-assert.equal(calls.at(-1).url,'https://app.toyou.delivery/publicorders/v1/orders');
+assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery/publicorders/v1/orders'));
 assert.ok(!r.detail.includes('SECRET-MERCHANT-ID')); assert.ok(!r.detail.includes(token)); assert.ok(!r.detail.includes('123456789'));
 assert.ok(r.detail.includes('delivery_no_params_browser_merchant_id')); assert.ok(r.detail.includes('FORBIDDEN'));
 // success via exact old form
@@ -122,3 +122,40 @@ assert.ok(r.detail.includes('MERCHANT_ORDERS'));
 assert.ok(!r.detail.includes('pw-test')); assert.ok(!r.detail.includes(broadToken));
 assert.ok(!r.detail.includes('SECRET-MERCHANT-ID'));
 console.log('toyou-portal token-variant tests ok');
+
+// Reports probe: candidate reports/invoices routes under both prefixes,
+// GET only, status + keys only in detail (no values/secrets).
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),method:opts.method||'GET'});
+  if(String(url).includes('/merchant-reports/')) return new Response(JSON.stringify({code:'NOT_FOUND',message:'secret-value-999999'}),{status:501,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403');
+assert.ok(calls.every(c=>c.method==='GET'),'reports probe must be GET only');
+for(const u of ['/merchant-reports/v1/sales','/merchant-reports/v1/invoices','/reports/v1/summary','/reports/v1/transactions','/merchant-reports/dashboard','/reports/v1/statistics'])
+  assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery'+u),u);
+assert.ok(r.detail.includes('reports_probe'));
+const probeLog=JSON.stringify(JSON.parse(r.detail).attempts.find(a=>a.label==='reports_probe'));
+assert.ok(!probeLog.includes('secret-value')); assert.ok(!probeLog.includes('999999')); assert.ok(probeLog.includes('"code"'));
+console.log('toyou-portal reports-probe tests ok');
+
+// Reports probe: a 200 sales summary is used as the result; values go to
+// the caller, detail carries keys only.
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url));
+  if(String(url)==='https://app.toyou.delivery/merchant-reports/v1/summary')
+    return new Response(JSON.stringify({totalSales:12345.5,totalOrders:77,netAmount:10000}),{status:200,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,true); assert.equal(r.salesSummary.totalSales,12345.5); assert.equal(r.salesSummary.totalOrders,77);
+assert.ok(r.detail.includes('reports_probe/merchant-reports/v1/summary'));
+assert.ok(r.detail.includes('totalSales'));
+assert.ok(!r.detail.includes('12345'));
+console.log('toyou-portal reports-probe sales tests ok');
+
+// Reports probe: a 200 invoices list is mapped as orders.
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push(String(url));
+  if(String(url)==='https://app.toyou.delivery/reports/v1/invoices')
+    return new Response(JSON.stringify({invoices:[{id:'inv1',totalAmount:300,status:'paid'}]}),{status:200,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'inv1'); assert.equal(r.orders[0].gross,300);
+console.log('toyou-portal reports-probe invoices tests ok');
