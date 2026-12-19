@@ -72,7 +72,13 @@ export function startScheduler(store, log = console.log) {
         return !!lic && (lic.status === 'suspended' || (lic.expires_at && new Date(lic.expires_at) <= new Date()));
     }
 
+    let ticking = false;
     async function tick() {
+        if (ticking) return;
+        ticking = true;
+        try { await tickOnce(); } finally { ticking = false; }
+    }
+    async function tickOnce() {
         // Suspended/expired clients stop syncing until renewed.
         // ToYou 403 accounts are retried at most every 6 hours (not never):
         // a gateway-side refusal can lift, and a deploy with new routes must

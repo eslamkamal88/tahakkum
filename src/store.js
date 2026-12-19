@@ -22,8 +22,25 @@ export class Store {
 
     async init() {
         fs.mkdirSync(this.dir, { recursive: true });
-        await this.db.execute('CREATE TABLE IF NOT EXISTS entities (collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (collection, id))');
-        const rs = await this.db.execute('SELECT collection, data FROM entities');
+        // Boot must never hang silently before the port opens (Render deploy
+        // 2026-12-19 timed out with no startup log): bound each DB call and
+        // retry, so a stuck Turso connection fails fast and visibly.
+        const bounded = (label, fn) => Promise.race([
+            fn(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error(`db_${label}_timeout`)), 20000).unref()),
+        ]);
+        let rs;
+        for (let attempt = 1; ; attempt++) {
+            try {
+                await bounded('create', () => this.db.execute('CREATE TABLE IF NOT EXISTS entities (collection TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (collection, id))'));
+                rs = await bounded('load', () => this.db.execute('SELECT collection, data FROM entities'));
+                break;
+            } catch (e) {
+                console.error(`[store] init attempt ${attempt} failed: ${e.message || e}`);
+                if (attempt >= 3) throw e;
+                await new Promise((r) => setTimeout(r, 2000 * attempt));
+            }
+        }
         for (const row of rs.rows) {
             if (this.data[row.collection]) this.data[row.collection].push(JSON.parse(row.data));
         }
@@ -32,7 +49,11 @@ export class Store {
     _enqueue(fn) {
         this.queue = this.queue.then(fn).catch((e) => console.error('[store] persist error:', e.message || e));
     }
-    async flush() { await this.queue; }
+    async flush() {
+        // Bounded: a stuck write must not block boot or a request forever;
+        // the queue keeps running in the background either way.
+        await Promise.race([this.queue, new Promise((r) => setTimeout(r, 20000).unref())]);
+    }
     // Writes are coalesced: many inserts in one tick become a few batched
     // round trips to Turso instead of one network call per row.
     _queueWrite(col, id, row) {

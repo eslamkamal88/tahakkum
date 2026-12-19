@@ -28,6 +28,7 @@ async function postJson(url, body, headers = {}) {
         headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://merchant.toyou.io', Referer: 'https://merchant.toyou.io/', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', ...headers },
         body: JSON.stringify(body),
         redirect: 'manual',
+        signal: AbortSignal.timeout(15000),
     });
     let data = null;
     try { data = await res.json(); } catch { /* non-JSON */ }
@@ -176,6 +177,7 @@ export function toyouPortal() {
                 try {
                     const rr = await fetch(`${HOST}/catalog/v1/merchantuser/authtoken`, {
                         headers: { Accept: 'application/json', Authorization: String(session.refreshToken) },
+                        signal: AbortSignal.timeout(15000),
                     });
                     const rd = rr.ok ? await rr.json().catch(() => null) : null;
                     const rawRefreshed = rd && (rd.authToken || (rd.authTokens && rd.authTokens.authToken));
@@ -202,7 +204,7 @@ export function toyouPortal() {
                     continue;
                 }
                 let r;
-                try { r = await fetch(attempt.url, { headers: attempt.headers }); }
+                try { r = await fetch(attempt.url, { headers: attempt.headers, signal: AbortSignal.timeout(15000) }); }
                 catch (e) {
                     seen.push({ label: attempt.label, error: 'portal_unreachable' });
                     continue;
