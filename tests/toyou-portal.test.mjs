@@ -215,3 +215,23 @@ console.log('toyou-portal dictionary-probe 429 tests ok');
   assert.ok(r.detail.includes('dictionary_probe'+target));
   console.log('toyou-portal dictionary-probe success tests ok');
 }
+
+// Manual dictionary sweep: 300 paths from batch 0, v1 priority, stops on 429.
+{
+  const { dictCandidates, dictionaryProbe } = await import('../src/connectors/toyou-portal.js');
+  const all = dictCandidates();
+  assert.ok(all[0].includes('/v1/'), 'v1 priority first: ' + all[0]);
+  let calls = 0; const seenPaths = [];
+  globalThis.fetch = async (url) => { calls++; seenPaths.push(String(url));
+    return new Response('nf', { status: 404, headers: { 'content-type': 'text/plain' } }); };
+  const dp = await dictionaryProbe({}, { batchSize: 300, delayMs: 0, startBatch: 0 });
+  assert.equal(dp.batch, 0); assert.equal(dp.tried, 300); assert.equal(calls, 300);
+  assert.equal(seenPaths[0], 'https://app.toyou.delivery' + all[0]);
+  assert.equal(seenPaths[299], 'https://app.toyou.delivery' + all[299]);
+  // 429 stops the sweep immediately.
+  calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('slow', { status: calls >= 5 ? 429 : 404 }); };
+  const dp2 = await dictionaryProbe({}, { batchSize: 300, delayMs: 0, startBatch: 0 });
+  assert.equal(dp2.tried, 5); assert.equal(dp2.counts['429'], 1);
+  console.log('toyou-portal dictionary manual-300 tests ok');
+}

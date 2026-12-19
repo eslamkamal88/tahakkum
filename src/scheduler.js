@@ -10,7 +10,7 @@ const ORDERS_INTERVAL_MS = 10 * 60 * 1000;   // orders every 10 minutes
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 export function startScheduler(store, log = console.log) {
-    async function syncAccount(acc) {
+    async function syncAccount(acc, { manual = false } = {}) {
         const connector = await getConnector(acc.platform);
         const readSecret = async (a) => decryptSecret(a.vault_ref);
         const job = store.insert('sync_jobs', {
@@ -18,7 +18,7 @@ export function startScheduler(store, log = console.log) {
             kind: 'orders', started_at: new Date().toISOString(), status: 'running',
         });
         let result;
-        try { result = await connector.fetchOrders(acc, { readSecret }); }
+        try { result = await connector.fetchOrders(acc, { readSecret, manual }); }
         catch (e) { result = { ok: false, reason: 'connector_exception' }; }
         const nowIso = new Date().toISOString();
         store.update('platform_accounts', acc.id, {

@@ -393,10 +393,11 @@ export function dictCandidates() {
     }
     return out;
 }
-async function dictionaryProbe(headers, batchSize = 60) {
+export async function dictionaryProbe(headers, { batchSize = 60, delayMs = 0, startBatch = null } = {}) {
     const all = dictCandidates();
     const batches = Math.ceil(all.length / batchSize);
-    const batch = Math.floor(Date.now() / 3600000) % batches;
+    const batch = startBatch !== null ? startBatch % batches
+        : Math.floor(Date.now() / 3600000) % batches;
     const slice = all.slice(batch * batchSize, (batch + 1) * batchSize);
     const counts = {};
     const distinctive = [];
@@ -436,6 +437,8 @@ async function dictionaryProbe(headers, batchSize = 60) {
             distinctive.push({ p: path, s: r.status, ...(d ? { k: shapeKeys(d) } : { body: text ? 'non_json' : 'empty' }) });
         }
         if (r.status === 429) break;
+        if (delayMs) await new Promise((res) => setTimeout(res, delayMs));
+        if (delayMs) await new Promise((res) => setTimeout(res, delayMs));
         if (!r.ok || !d) continue;
         const list = extractList(d);
         if (list && list.length) {
@@ -488,7 +491,7 @@ export function toyouPortal() {
             return { ok: false, reason: 'portal_unexpected_response', detail: `status ${r.status}` };
         },
 
-        async fetchOrders(account, { session, readSecret } = {}) {
+        async fetchOrders(account, { session, readSecret, manual = false } = {}) {
             // Stateless: mint a fresh token from the stored credentials when no
             // session was handed in (this is how the scheduler calls us).
             if ((!session || !session.authToken) && readSecret) {
@@ -617,7 +620,7 @@ export function toyouPortal() {
             if (rp.orders && (rp.orders.length || rp.salesSummary)) {
                 return { ok: true, orders: rp.orders, ...(rp.salesSummary ? { salesSummary: rp.salesSummary } : {}), detail: JSON.stringify({ via: rp.via, attempts: seen, token: tokenShape }) };
             }
-            const dp = await dictionaryProbe(browser);
+            const dp = await dictionaryProbe(browser, manual ? { batchSize: 300, delayMs: 30, startBatch: 0 } : {});
             seen.push({ label: 'dictionary_probe', batch: dp.batch, batches: dp.batches, tried: dp.tried, counts: dp.counts, distinctive: dp.distinctive });
             if (dp.orders && (dp.orders.length || dp.salesSummary)) {
                 return { ok: true, orders: dp.orders, ...(dp.salesSummary ? { salesSummary: dp.salesSummary } : {}), detail: JSON.stringify({ via: dp.via, attempts: seen, token: tokenShape }) };
