@@ -164,7 +164,23 @@ export function toyouPortal() {
                 // Reports/Invoices pages use (token carries
                 // MERCHANT_PORTAL_REPORTS / MERCHANT_PORTAL_INVOICES roles).
                 { label: 'delivery_v2_no_params_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: browser },
+                // Live 2026-12-19: v2 GET = 405 Method Not Allowed (JSON), so
+                // the route exists but wants another method — try POST with
+                // search/filter bodies (no items, so no order can be created
+                // from these shapes; a create handler would 400 on validation).
+                { label: 'delivery_v2_post_empty_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: {} },
+                { label: 'delivery_v2_post_page_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { page: 0, size: 20 } },
+                { label: 'delivery_v2_post_date_range_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20 } },
                 { label: 'merchant_reports_orders_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: browser },
+                // Live 2026-12-19: that GET = 501 "No static resource v1/orders
+                // for request /v1/orders" — the /merchant-reports prefix is
+                // stripped before routing, so try other sub-paths under it,
+                // plus POST on the same path (a POST-only handler would not
+                // surface as a missing static resource on GET).
+                { label: 'merchant_reports_merchant_orders_browser', url: `${HOST}/merchant-reports/v1/merchant/orders`, headers: browser },
+                { label: 'merchant_reports_orders_root_browser', url: `${HOST}/merchant-reports/orders`, headers: browser },
+                { label: 'merchant_reports_reports_orders_browser', url: `${HOST}/merchant-reports/v1/reports/orders`, headers: browser },
+                { label: 'merchant_reports_post_date_range_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: { ...browser, 'Content-Type': 'application/json' }, method: 'POST', body: { fromDate: new Date(Date.now() - 30 * 864e5).toISOString(), toDate: new Date().toISOString(), page: 0, size: 20 } },
                 { label: 'reports_orders_browser', url: `${HOST}/reports/v1/merchant/orders`, headers: browser },
                 // Probed 2026-12-19: unauthenticated /delivery/* and
                 // /merchant-reports/* return 401 from the gateway auth filter
@@ -215,7 +231,7 @@ export function toyouPortal() {
                     continue;
                 }
                 let r;
-                try { r = await fetch(attempt.url, { headers: attempt.headers, signal: AbortSignal.timeout(15000) }); }
+                try { r = await fetch(attempt.url, { method: attempt.method || 'GET', headers: attempt.headers, ...(attempt.body !== undefined ? { body: JSON.stringify(attempt.body) } : {}), signal: AbortSignal.timeout(15000) }); }
                 catch (e) {
                     seen.push({ label: attempt.label, error: 'portal_unreachable' });
                     continue;
@@ -227,7 +243,10 @@ export function toyouPortal() {
                         seen.push({ label: attempt.label, status: r.status, ...safeErrorShape(text, r.headers.get('content-type')) });
                         continue;
                     }
-                    const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.data || d.records || []);
+                    const nested = d && !Array.isArray(d) && d.data && !Array.isArray(d.data) ? d.data : {};
+                    const raw = Array.isArray(d) ? d : (d.content || d.orders || d.items || d.records
+                        || (Array.isArray(d.data) ? d.data : null)
+                        || nested.content || nested.orders || nested.items || nested.records || []);
                     return { ok: true, orders: mapOrders(raw), detail: JSON.stringify({ via: attempt.label, attempts: seen, token: tokenShape }) };
                 }
                 seen.push({
