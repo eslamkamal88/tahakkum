@@ -11,6 +11,7 @@ import { PLATFORMS, getConnector } from './connectors/index.js';
 import { mapApiOrder } from './connectors/jahez-api.js';
 import { mapOrder as mapJahezPortalOrder } from './connectors/jahez-portal.js';
 import { generateWeeklyReport, previousWeekRange } from './report.js';
+import { parseReportFile, mergeImportedOrders, SAMPLE_CSV } from './import-orders.js';
 
 const DATA_DIR = process.env.DATA_DIR || new URL('../data', import.meta.url).pathname;
 const PORT = Number(process.env.PORT || 8080);
@@ -920,6 +921,52 @@ const server = http.createServer(async (req, res) => {
                 'content-disposition': `attachment; filename="tahakkum-${report.week_start}.pdf"`,
             });
             return res.end(pdf);
+        }
+
+        // Smart report-file import (2026-12-19): works for every app even
+        // when its API pull is blocked. The merchant downloads the orders
+        // report (CSV/Excel) from the app's portal and uploads it; rows are
+        // parsed and merged with dedup into the same orders collection the
+        // dashboard/invoices read. Raw file body, ?platform=&filename=.
+        const importMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/import-orders$/);
+        if (importMatch && req.method === 'GET') {
+            if (!canAccess(importMatch[1])) return send(res, 403, { error: 'forbidden' });
+            return send(res, 200, '\uFEFF' + SAMPLE_CSV, {
+                'content-type': 'text/csv; charset=utf-8',
+                'content-disposition': 'attachment; filename="tahakkum-orders-sample.csv"',
+            });
+        }
+        if (importMatch && req.method === 'POST') {
+            if (!canAccess(importMatch[1])) return send(res, 403, { error: 'forbidden' });
+            const platform = url.searchParams.get('platform');
+            if (!PLATFORMS.includes(platform)) return send(res, 400, { error: 'bad_platform', platforms: PLATFORMS });
+            const chunks = [];
+            let size = 0;
+            for await (const chunk of req) {
+                size += chunk.length;
+                if (size > 8 * 1024 * 1024) return send(res, 413, { error: 'file_too_large', message_ar: 'الملف أكبر من 8 ميجا. قسّم التقرير على فترات أصغر.' });
+                chunks.push(chunk);
+            }
+            const buf = Buffer.concat(chunks);
+            if (!buf.length) return send(res, 400, { error: 'empty_file', message_ar: 'الملف فارغ.' });
+            let parsed;
+            try {
+                parsed = parseReportFile(buf, url.searchParams.get('filename') || '');
+            } catch {
+                return send(res, 400, { error: 'unreadable_file', message_ar: 'تعذّرت قراءة الملف. جرّب تصدير التقرير بصيغة CSV أو Excel ‏(xlsx) من بوابة التطبيق.' });
+            }
+            if (!parsed.ok) {
+                const msgs = {
+                    headers_not_recognized: 'لم نتعرف على أعمدة التقرير. تأكد أن الملف تقرير طلبات فيه رقم الطلب والتاريخ وإجمالي الطلب، أو نزّل الملف التجريبي وقارن الأعمدة.',
+                    no_order_rows: 'الملف مقروء لكن لا توجد فيه صفوف طلبات صالحة.',
+                    xls_binary_unsupported: 'صيغة xls القديمة غير مدعومة. صدّر التقرير بصيغة CSV أو xlsx من بوابة التطبيق.',
+                };
+                return send(res, 400, { error: parsed.reason, message_ar: msgs[parsed.reason] || 'تعذّر استيراد الملف.' });
+            }
+            const result = mergeImportedOrders(store, importMatch[1], platform, parsed.orders, user.email);
+            store.insert('audit_log', { actor: user.email, action: 'file_import', platform, brand_id: importMatch[1], ...result, skipped: parsed.skipped });
+            await store.flush();
+            return send(res, 200, { ok: true, platform, ...result, skipped: parsed.skipped, columns: parsed.columns });
         }
 
         const commMatch = url.pathname.match(/^\/api\/brands\/([^/]+)\/commission$/);
