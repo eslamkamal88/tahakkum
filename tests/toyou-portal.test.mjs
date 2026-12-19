@@ -26,3 +26,12 @@ r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
 assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'r1');
 assert.ok(calls.some(u=>u.includes('/delivery/v2/merchant/orders')));
 console.log('toyou-portal candidate-route tests ok');
+
+// 2026-12-19 extra shapes are attempted; success on /delivery/v1/orders is used
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),headers:opts.headers});
+  if(String(url)==='https://app.toyou.delivery/delivery/v1/orders') return new Response(JSON.stringify([{id:'d1',total:40,status:'delivered'}]),{status:200,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,true); assert.equal(r.orders[0].platform_order_id,'d1');
+assert.ok(calls.some(c=>c.url.includes('/publicorders/v1/orders?from-date-time='))===false); // stopped at success
+console.log('toyou-portal extra-shape tests ok');
