@@ -350,6 +350,104 @@ async function reportsProbe(headers) {
     return { attempts };
 }
 
+// Systematic dictionary probe (2026-12-19, Eslam direction: find a way).
+// Guessing one route at a time failed; instead sweep a dictionary of
+// service prefixes x portal resources x versions, GET only, in bounded
+// rotating batches (one batch per sync, batch index rotates hourly so
+// successive syncs cover the whole dictionary without hammering).
+// Only DISTINCTIVE results are logged (status outside the known-dead set
+// 401/403/404/501/502, or a 200 shape); the rest collapse into status
+// counts. Any 200 carrying orders/invoices is used as the pull result;
+// any 200 carrying sales aggregates as salesSummary. Stops on 429.
+// Portal UI routes seen live: profile, pos, orders, transactions,
+// report-history, request-history — resources mirror those names.
+const DICT_PREFIXES = ['merchant', 'merchant-portal', 'merchantportal', 'portal',
+    'order', 'orders', 'pos', 'transaction', 'transactions', 'finance',
+    'billing', 'settlement', 'settlements', 'payout', 'payouts', 'analytics',
+    'dashboard', 'notification', 'notifications', 'integration', 'api',
+    'catalog', 'delivery', 'merchant-reports', 'reports', 'publicorders',
+    'store', 'restaurant', 'branch'];
+const DICT_RESOURCES = ['orders', 'merchant/orders', 'order', 'transactions',
+    'report-history', 'request-history', 'pos', 'profile', 'invoices',
+    'settlements', 'payouts', 'sales', 'summary', 'dashboard', 'history',
+    'order-history', 'merchant', 'branches', 'stores', 'notifications',
+    'reports', 'analytics', 'menu', 'products'];
+const DICT_TRIED = new Set([
+    '/delivery/v1/merchant/orders', '/delivery/v2/merchant/orders',
+    '/delivery/v1/orders', '/delivery/v2/orders',
+    '/merchant-reports/v1/orders', '/merchant-reports/v1/merchant/orders',
+    '/merchant-reports/orders', '/merchant-reports/v1/reports/orders',
+    '/reports/v1/merchant/orders', '/publicorders/v1/orders',
+]);
+export function dictCandidates() {
+    const out = [];
+    const seen = new Set(DICT_TRIED);
+    const add = (p) => { if (!seen.has(p)) { seen.add(p); out.push(p); } };
+    // Priority: v1 everywhere, then v2, then unversioned, then v3.
+    for (const v of ['v1', 'v2', '', 'v3']) {
+        for (const pre of DICT_PREFIXES) {
+            for (const res of DICT_RESOURCES) {
+                add(v ? `/${pre}/${v}/${res}` : `/${pre}/${res}`);
+            }
+        }
+    }
+    return out;
+}
+async function dictionaryProbe(headers, batchSize = 60) {
+    const all = dictCandidates();
+    const batches = Math.ceil(all.length / batchSize);
+    const batch = Math.floor(Date.now() / 3600000) % batches;
+    const slice = all.slice(batch * batchSize, (batch + 1) * batchSize);
+    const counts = {};
+    const distinctive = [];
+    const DEAD = new Set([401, 403, 404, 501, 502]);
+    const shapeKeys = (d) => Array.isArray(d)
+        ? ['[]', ...(d[0] && typeof d[0] === 'object' ? Object.keys(d[0]).slice(0, 15) : [])]
+        : (d && typeof d === 'object' ? Object.keys(d).slice(0, 15) : []);
+    const extractList = (d) => {
+        if (Array.isArray(d)) return d;
+        if (!d || typeof d !== 'object') return null;
+        for (const k of ['orders', 'content', 'items', 'records', 'transactions', 'invoices', 'data', 'result']) {
+            if (Array.isArray(d[k])) return d[k];
+            if (d[k] && typeof d[k] === 'object') { const inner = extractList(d[k]); if (inner) return inner; }
+        }
+        return null;
+    };
+    const extractSales = (d, depth = 0, out = {}) => {
+        if (!d || typeof d !== 'object' || depth > 3) return out;
+        for (const [k, v] of Object.entries(d)) {
+            if (typeof v === 'number' && /sales|revenue|amount|commission|payout|orders|count|total/i.test(k)
+                && !/id|page|size|index/i.test(k)) out[k] = v;
+            else if (v && typeof v === 'object' && !Array.isArray(v)) extractSales(v, depth + 1, out);
+        }
+        return out;
+    };
+    let tried = 0;
+    for (const path of slice) {
+        let r;
+        try { r = await fetch(`${HOST}${path}`, { method: 'GET', headers, signal: AbortSignal.timeout(15000) }); }
+        catch { counts.unreachable = (counts.unreachable || 0) + 1; tried++; continue; }
+        tried++;
+        counts[r.status] = (counts[r.status] || 0) + 1;
+        const text = await r.text().catch(() => '');
+        let d = null;
+        try { d = JSON.parse(text); } catch { /* non-JSON */ }
+        if (!DEAD.has(r.status)) {
+            distinctive.push({ p: path, s: r.status, ...(d ? { k: shapeKeys(d) } : { body: text ? 'non_json' : 'empty' }) });
+        }
+        if (r.status === 429) break;
+        if (!r.ok || !d) continue;
+        const list = extractList(d);
+        if (list && list.length) {
+            const orders = mapOrders(list);
+            if (orders.length) return { batch, batches, tried, counts, distinctive, orders, via: 'dictionary_probe' + path };
+        }
+        const sales = extractSales(d);
+        if (Object.keys(sales).length) return { batch, batches, tried, counts, distinctive, orders: [], salesSummary: sales, via: 'dictionary_probe' + path };
+    }
+    return { batch, batches, tried, counts, distinctive };
+}
+
 export function toyouPortal() {
     return {
         platform: 'toyou',
@@ -518,6 +616,11 @@ export function toyouPortal() {
             seen.push({ label: 'reports_probe', attempts: rp.attempts });
             if (rp.orders && (rp.orders.length || rp.salesSummary)) {
                 return { ok: true, orders: rp.orders, ...(rp.salesSummary ? { salesSummary: rp.salesSummary } : {}), detail: JSON.stringify({ via: rp.via, attempts: seen, token: tokenShape }) };
+            }
+            const dp = await dictionaryProbe(browser);
+            seen.push({ label: 'dictionary_probe', batch: dp.batch, batches: dp.batches, tried: dp.tried, counts: dp.counts, distinctive: dp.distinctive });
+            if (dp.orders && (dp.orders.length || dp.salesSummary)) {
+                return { ok: true, orders: dp.orders, ...(dp.salesSummary ? { salesSummary: dp.salesSummary } : {}), detail: JSON.stringify({ via: dp.via, attempts: seen, token: tokenShape }) };
             }
             if (readSecret) {
                 const tv = await tokenVariantProbe(account, readSecret, tokenShape['y-auth']);
