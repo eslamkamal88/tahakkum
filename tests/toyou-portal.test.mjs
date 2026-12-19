@@ -235,3 +235,34 @@ console.log('toyou-portal dictionary-probe 429 tests ok');
   assert.equal(dp2.tried, 5); assert.equal(dp2.counts['429'], 1);
   console.log('toyou-portal dictionary manual-300 tests ok');
 }
+
+// Manual sweeps rotate batches: press 1 = batch 0, press 2 = batch 1, disjoint.
+{
+  const { dictCandidates, _resetManualDictBatchForTests } = await import('../src/connectors/toyou-portal.js');
+  _resetManualDictBatchForTests();
+  const all = dictCandidates();
+  const batches = Math.ceil(all.length / 300);
+  assert.ok(batches >= 9 && batches <= 12, 'dictionary ~10 manual batches: ' + batches);
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn) => { fn(); return 0; };
+  try {
+    const press = async () => {
+      const paths = [];
+      globalThis.fetch = async (url) => { paths.push(String(url)); return new Response('nf', { status: 404, headers: { 'content-type': 'text/plain' } }); };
+      const rr = await toyouPortal().fetchOrders({ username: 'x' }, { session: { authToken: token }, manual: true });
+      const log = JSON.parse(rr.detail).attempts.find(a => a.label === 'dictionary_probe');
+      return { log, paths };
+    };
+    const p1 = await press();
+    assert.equal(p1.log.batch, 0); assert.equal(p1.log.tried, 300); assert.equal(p1.log.nextBatch, 1);
+    assert.ok(p1.paths.includes('https://app.toyou.delivery' + all[0]));
+    assert.ok(p1.paths.includes('https://app.toyou.delivery' + all[299]));
+    assert.ok(!p1.paths.includes('https://app.toyou.delivery' + all[300]));
+    const p2 = await press();
+    assert.equal(p2.log.batch, 1); assert.equal(p2.log.tried, 300); assert.equal(p2.log.nextBatch, 2);
+    assert.ok(p2.paths.includes('https://app.toyou.delivery' + all[300]));
+    assert.ok(p2.paths.includes('https://app.toyou.delivery' + all[599]));
+    assert.ok(!p2.paths.includes('https://app.toyou.delivery' + all[0]));
+  } finally { globalThis.setTimeout = realSetTimeout; _resetManualDictBatchForTests(); }
+  console.log('toyou-portal dictionary manual rotation tests ok');
+}

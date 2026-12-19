@@ -393,6 +393,12 @@ export function dictCandidates() {
     }
     return out;
 }
+// Manual sweeps rotate through the dictionary: each manual sync covers the
+// next 300-path batch (0, 1, 2, ...) instead of restarting at batch 0, so
+// ~10 presses cover the whole dictionary. State is in-memory (resets on
+// redeploy, which restarts coverage from batch 0 — harmless re-probing).
+let nextManualDictBatch = 0;
+export function _resetManualDictBatchForTests() { nextManualDictBatch = 0; }
 export async function dictionaryProbe(headers, { batchSize = 60, delayMs = 0, startBatch = null } = {}) {
     const all = dictCandidates();
     const batches = Math.ceil(all.length / batchSize);
@@ -437,7 +443,6 @@ export async function dictionaryProbe(headers, { batchSize = 60, delayMs = 0, st
             distinctive.push({ p: path, s: r.status, ...(d ? { k: shapeKeys(d) } : { body: text ? 'non_json' : 'empty' }) });
         }
         if (r.status === 429) break;
-        if (delayMs) await new Promise((res) => setTimeout(res, delayMs));
         if (delayMs) await new Promise((res) => setTimeout(res, delayMs));
         if (!r.ok || !d) continue;
         const list = extractList(d);
@@ -620,8 +625,14 @@ export function toyouPortal() {
             if (rp.orders && (rp.orders.length || rp.salesSummary)) {
                 return { ok: true, orders: rp.orders, ...(rp.salesSummary ? { salesSummary: rp.salesSummary } : {}), detail: JSON.stringify({ via: rp.via, attempts: seen, token: tokenShape }) };
             }
-            const dp = await dictionaryProbe(browser, manual ? { batchSize: 300, delayMs: 30, startBatch: 0 } : {});
-            seen.push({ label: 'dictionary_probe', batch: dp.batch, batches: dp.batches, tried: dp.tried, counts: dp.counts, distinctive: dp.distinctive });
+            const dp = await dictionaryProbe(browser, manual ? { batchSize: 300, delayMs: 30, startBatch: nextManualDictBatch } : {});
+            if (manual) {
+                // Advance only when the batch was actually swept (or found
+                // data); a 429 cut short retries the same batch next press.
+                const swept = dp.tried >= Math.min(300, dictCandidates().length - dp.batch * 300) || dp.orders;
+                if (swept) nextManualDictBatch = (dp.batch + 1) % dp.batches;
+            }
+            seen.push({ label: 'dictionary_probe', batch: dp.batch, batches: dp.batches, nextBatch: manual ? nextManualDictBatch : null, tried: dp.tried, counts: dp.counts, distinctive: dp.distinctive });
             if (dp.orders && (dp.orders.length || dp.salesSummary)) {
                 return { ok: true, orders: dp.orders, ...(dp.salesSummary ? { salesSummary: dp.salesSummary } : {}), detail: JSON.stringify({ via: dp.via, attempts: seen, token: tokenShape }) };
             }
