@@ -59,3 +59,21 @@ for(const u of ['/merchant-reports/v1/merchant/orders','/merchant-reports/orders
 assert.ok(calls.some(c=>c.url==='https://app.toyou.delivery/merchant-reports/v1/orders'&&c.method==='POST'));
 assert.ok(r.detail.includes('merchant_reports_merchant_orders_browser'));
 console.log('toyou-portal merchant-reports subpath tests ok');
+
+// Live 2026-12-19: v2 POST -> 400 common.validation.field.failed [code,args].
+// args field names are logged; arg values/secrets never are. Candidate
+// bodies carry merchantId + items:[] (cannot create an order).
+calls=[]; globalThis.fetch=async(url,opts={})=>{calls.push({url:String(url),method:opts.method||'GET',body:opts.body});
+  if(String(url)==='https://app.toyou.delivery/delivery/v2/merchant/orders'&&opts.method==='POST')
+    return new Response(JSON.stringify({code:'common.validation.field.failed',args:[{field:'posId',rejectedValue:'SECRET-MERCHANT-ID-123456789'},'items','customer.phone']}),{status:400,headers:{'content-type':'application/json'}});
+  if(String(url).includes('/publicorders/')) return new Response('{}',{status:404,headers:{'content-type':'application/json'}});
+  return new Response('Forbidden',{status:403,headers:{'content-type':'text/plain'}});};
+r=await toyouPortal().fetchOrders({username:'x'},{session:{authToken:token}});
+assert.equal(r.ok,false); assert.equal(r.reason,'orders_http_403');
+assert.ok(r.detail.includes('"argsFields":["posId","items","customer.phone"]'),r.detail);
+assert.ok(!r.detail.includes('SECRET-MERCHANT-ID')); assert.ok(!r.detail.includes('123456789'));
+const cand=calls.filter(c=>c.method==='POST'&&c.url.endsWith('/delivery/v2/merchant/orders')).map(c=>JSON.parse(c.body));
+assert.ok(cand.some(b=>b.merchantId==='SECRET-MERCHANT-ID-123456789'&&Array.isArray(b.items)&&b.items.length===0));
+assert.ok(cand.some(b=>b.branchId&&b.posId&&Array.isArray(b.items)&&b.items.length===0));
+assert.ok(cand.every(b=>!b.items||b.items.length===0)); // never a creatable order
+console.log('toyou-portal v2-args-diagnostic tests ok');
