@@ -294,3 +294,34 @@ console.log('toyou-portal dictionary-probe 429 tests ok');
   assert.equal(sp2.attempts.length,3);
   console.log('toyou-portal search-probe tests ok');
 }
+
+// GET search probe: three 405-on-POST paths x parameter variants,
+// GET only, status+keys logged, 200 orders used, stops on 429.
+{
+  const { getSearchProbe, GET_SEARCH_PATHS } = await import('../src/connectors/toyou-portal.js');
+  assert.deepEqual(GET_SEARCH_PATHS, [
+    '/delivery/v1/merchant/orders/search',
+    '/delivery/v1/merchant/orders/filter',
+    '/delivery/v1/merchant/orders/list',
+  ]);
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), method: opts.method || 'GET' });
+    if (String(url).includes('/orders/list') && String(url).includes('page=0'))
+      return new Response(JSON.stringify({ content: [{ id: 'get1', total: 77, status: 'delivered' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify({ code: 'x', args: ['NotNull', 'fromDate'] }), { status: 400, headers: { 'content-type': 'application/json' } });
+  };
+  const gp = await getSearchProbe({ Authorization: 'Bearer x' });
+  assert.ok(calls.every(c => c.method === 'GET'), 'GET only');
+  assert.ok(calls.some(c => c.url.endsWith('/orders/search')), 'bare variant tried');
+  assert.ok(calls.some(c => c.url.includes('states=')), 'states variant tried');
+  assert.ok(calls.some(c => c.url.includes('from-date-time=')), 'datetime variant tried');
+  const bad = gp.attempts.find(a => a.p === '/delivery/v1/merchant/orders/search' && a.v === 'none');
+  assert.equal(bad.s, 400); assert.ok(bad.argsFields.includes('fromDate')); assert.ok(bad.k.includes('code'));
+  assert.equal(gp.orders[0].platform_order_id, 'get1');
+  assert.ok(gp.via.startsWith('get_search_probe/delivery/v1/merchant/orders/list'));
+  let n = 0; globalThis.fetch = async () => { n++; return new Response('slow', { status: n >= 2 ? 429 : 404 }); };
+  const gp2 = await getSearchProbe({});
+  assert.equal(gp2.attempts.length, 2);
+  console.log('toyou-portal get-search-probe tests ok');
+}
