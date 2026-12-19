@@ -157,11 +157,50 @@ export function toyouPortal() {
                 { label: 'delivery_no_params_browser', url: `${HOST}/delivery/v1/merchant/orders`, headers: browser },
                 ...(merchantId ? [{ label: 'delivery_no_params_browser_merchant_id', url: `${HOST}/delivery/v1/merchant/orders`, headers: { ...browser, 'merchant-id': String(merchantId) } }] : []),
                 { label: 'delivery_page0_size20_browser', url: `${HOST}/delivery/v1/merchant/orders?page=0&size=20`, headers: browser },
+                // New routes probed 2026-12-19 (unauthenticated: 401 = behind
+                // the gateway auth filter, unlike removed /publicorders 404):
+                // delivery v2 list and the merchant-reports service the portal
+                // Reports/Invoices pages use (token carries
+                // MERCHANT_PORTAL_REPORTS / MERCHANT_PORTAL_INVOICES roles).
+                { label: 'delivery_v2_no_params_browser', url: `${HOST}/delivery/v2/merchant/orders`, headers: browser },
+                { label: 'merchant_reports_orders_browser', url: `${HOST}/merchant-reports/v1/orders`, headers: browser },
+                { label: 'reports_orders_browser', url: `${HOST}/reports/v1/merchant/orders`, headers: browser },
                 // Public integration spec: only optional from-date-time/to-date-time.
                 { label: 'publicorders_no_params_minimal', url: `${HOST}/publicorders/v1/orders`, headers: minimal },
             ];
+            // Refreshed-token variant (official sample client refresh flow:
+            // GET authtoken with the refresh token as Authorization). A
+            // refreshed token may carry different portal roles than the
+            // password-login token. Only its status is ever logged.
+            if (session.refreshToken) {
+                try {
+                    const rr = await fetch(`${HOST}/catalog/v1/merchantuser/authtoken`, {
+                        headers: { Accept: 'application/json', Authorization: String(session.refreshToken) },
+                    });
+                    const rd = rr.ok ? await rr.json().catch(() => null) : null;
+                    const rawRefreshed = rd && (rd.authToken || (rd.authTokens && rd.authTokens.authToken));
+                    if (rawRefreshed) {
+                        const refreshed = String(rawRefreshed).replace(/^Bearer\s+/i, '');
+                        attempts.push({
+                            label: 'delivery_no_params_refreshed_token',
+                            url: `${HOST}/delivery/v1/merchant/orders`,
+                            headers: { ...browser, Authorization: `Bearer ${refreshed}` },
+                        });
+                    } else {
+                        attempts.push({ label: 'refresh_token_exchange', url: null, headers: {}, presetStatus: rr.status });
+                    }
+                } catch {
+                    attempts.push({ label: 'refresh_token_exchange', url: null, headers: {}, presetError: 'portal_unreachable' });
+                }
+            }
             const seen = [];
             for (const attempt of attempts) {
+                if (!attempt.url) {
+                    seen.push(attempt.presetError
+                        ? { label: attempt.label, error: attempt.presetError }
+                        : { label: attempt.label, status: attempt.presetStatus });
+                    continue;
+                }
                 let r;
                 try { r = await fetch(attempt.url, { headers: attempt.headers }); }
                 catch (e) {
@@ -186,7 +225,10 @@ export function toyouPortal() {
                     wwwAuthenticate: Boolean(r.headers.get('www-authenticate')),
                     ...safeErrorShape(text, r.headers.get('content-type')),
                 });
-                if (r.status === 401) {
+                // Only the primary route's 401 means the token itself is dead;
+                // a later candidate route may 401 on its own auth rules while
+                // another route still works, so keep trying those.
+                if (r.status === 401 && attempt.label === 'delivery_no_params_minimal') {
                     return { ok: false, reason: 'session_expired', orders: [], detail: JSON.stringify({ attempts: seen, token: tokenShape }) };
                 }
             }
